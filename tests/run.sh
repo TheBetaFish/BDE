@@ -9,6 +9,7 @@ echo "a note" >"$dir/home/note.txt"
 echo "old" >"$dir/home/old.txt"
 
 cat >"$dir/script" <<END
+check on
 wait 100
 # Typing, with shift, and the size of the window
 key super+t
@@ -150,4 +151,28 @@ check "another background is saved" "wallpaper=1" \
 check "dark mode is saved" "dark=1" \
     "$(get home/.config/bryair-desktop/settings | grep dark=)"
 check "quits from the menu" "" "$(ls "$dir/late" 2>/dev/null)"
+# Many threads draw the same as one. The clock may move on between the two.
+cat >"$dir/draw" <<END
+check on
+wait 900
+key super+e
+wait 400
+key super+up
+wait 400
+key super+i
+wait 500
+shot PICTURE
+END
+draw() {
+	mkdir -p "$dir/$1"
+	sed "s|PICTURE|$dir/$1.ppm|" "$dir/draw" >"$dir/$1.t"
+	BDE_THREADS=$1 HOME="$dir/$1" XDG_CONFIG_HOME= XDG_DATA_HOME= \
+	    "$prog" -s 1920x1080 -t "$dir/$1.t"
+}
+same=no
+for try in 1 2; do
+	draw 1 & draw 4 & wait
+	cmp -s "$dir/1.ppm" "$dir/4.ppm" && same=yes && break
+done
+check "threads draw the same" yes $same
 exit $bad

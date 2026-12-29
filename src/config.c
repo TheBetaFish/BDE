@@ -389,14 +389,15 @@ static void
 config_paint(struct window *w, struct surface *s)
 {
 	struct config *c = w->data;
+	struct rect all;
 	int i;
 
 	fill(s, (struct rect){ 0, 0, s->w, s->h }, theme.paper);
-	s->clip = (struct rect){ SIDE, 0, s->w - SIDE, s->h };
+	all = surface_clip(s, (struct rect){ SIDE, 0, s->w - SIDE, s->h });
 	page_do(w, s, NULL);
 	scroll_size(&c->scroll, c->tall, w->h);
 	scroll_draw(s, &c->scroll, page_track(w));
-	s->clip = (struct rect){ 0, 0, s->w, s->h };
+	s->clip = all;
 	gradient(s, (struct rect){ 0, 0, SIDE, s->h }, theme.panel_top,
 	    theme.panel_bottom);
 	fill(s, (struct rect){ SIDE - 1, 0, 1, s->h }, theme.line);

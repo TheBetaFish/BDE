@@ -29,7 +29,7 @@ struct buffer {
 	uint32_t *px;
 	size_t size;
 	bool busy;
-	struct rect old;	/* what this one hasn't got yet */
+	struct region old;	/* what this one hasn't got yet */
 };
 
 static int sock = -1;
@@ -161,7 +161,7 @@ buffer_make(struct buffer *b)
 	request(pool, 0, "uuuuuu", b->id, 0, width, height, width * 4, 1);
 	request(pool, 1, "");
 	b->busy = false;
-	b->old = (struct rect){ 0, 0, width, height };
+	b->old = (struct region){ .r = { { 0, 0, width, height } }, .n = 1 };
 }
 
 static struct buffer *
@@ -181,19 +181,17 @@ static void
 wl_present(struct surface *s, const struct rect *r, int n)
 {
 	struct buffer *b = buffer_free();
-	struct rect all = { 0, 0, 0, 0 };
 	int i, y;
 
 	for (i = 0; i < n; i++) {
-		all = rect_or(all, r[i]);
+		region_add(&buffers[0].old, r[i]);
+		region_add(&buffers[1].old, r[i]);
 		request(surface, 9, "uuuu", r[i].x, r[i].y, r[i].w, r[i].h);
 	}
-	for (i = 0; i < 2; i++)
-		buffers[i].old = rect_or(buffers[i].old, all);
-	for (y = b->old.y; y < b->old.y + b->old.h; y++)
-		memcpy(b->px + (size_t)y * width + b->old.x, s->px +
-		    (size_t)y * s->stride + b->old.x, b->old.w * 4);
-	b->old = (struct rect){ 0, 0, 0, 0 };
+	for (r = b->old.r; b->old.n > 0; b->old.n--, r++)
+		for (y = r->y; y < r->y + r->h; y++)
+			memcpy(b->px + (size_t)y * width + r->x, s->px +
+			    (size_t)y * s->stride + r->x, r->w * 4);
 	frame_id = new_id();
 	request(surface, 3, "u", frame_id);
 	request(surface, 1, "uuu", b->id, 0, 0);

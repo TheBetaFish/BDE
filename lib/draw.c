@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: 0BSD */
 /* The desktop's own drawing and letters, for apps. Its functions have short
  * names, which would get in the way of an app's, so they get others here. */
+/* An app's pictures are smaller, and threads in a library would surprise it. */
+#define GFX_ALONE
 #define surface_new		bde_i_surface_new
 #define surface_view		bde_i_surface_view
 #define surface_free		bde_i_surface_free
+#define surface_clip		bde_i_surface_clip
+#define surface_changes		bde_i_surface_changes
+#define region_add		bde_i_region_add
 #define surface_clear		bde_i_surface_clear
+#define surface_erase		bde_i_surface_erase
 #define surface_scaled		bde_i_surface_scaled
 #define rect_empty		bde_i_rect_empty
 #define rect_and		bde_i_rect_and

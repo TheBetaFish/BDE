@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
-/* Drawing on the CPU. Pixels are premultiplied 0xAARRGGBB; colors that are
- * passed in are plain 0xAARRGGBB. */
+/* Drawing on the CPU, with all of its cores. Pixels are premultiplied
+ * 0xAARRGGBB; colors that are passed in are plain 0xAARRGGBB. */
 #ifndef GFX_H
 #define GFX_H
 
@@ -15,20 +15,36 @@ struct surface {
 	int w, h;
 	int stride;		/* in pixels */
 	uint32_t *px;
-	struct rect clip;
+	struct rect clip;	/* nothing is drawn outside of it */
 	bool owned;
+	uint64_t *sums;		/* for surface_changes */
 };
 
 struct surface *surface_new(int w, int h);
+/* A part of it. What's outside of the clip isn't drawn there either. */
 struct surface surface_view(struct surface *s, struct rect r);
+/* Draw only here, too. Set the clip to what this returns afterwards. */
+struct rect surface_clip(struct surface *s, struct rect r);
 void surface_free(struct surface *s);
 void surface_clear(struct surface *s, uint32_t color);
+void surface_erase(struct surface *s, struct rect r);	/* see-through */
 
 bool rect_empty(struct rect r);
 struct rect rect_and(struct rect a, struct rect b);
 struct rect rect_or(struct rect a, struct rect b);
 bool rect_has(struct rect r, int x, int y);
 bool rect_contains(struct rect outer, struct rect inner);
+
+/* An area made of rectangles. Some may overlap a little. */
+enum { REGION_MOST = 32, REGION_SLACK = 4096 };
+struct region {
+	struct rect r[REGION_MOST];
+	int n;
+};
+void region_add(struct region *g, struct rect r);
+/* Add what's different in r from what it was the last time this was called, or
+ * all of the surface the first time. Outside of r nothing may have changed. */
+void surface_changes(struct surface *s, struct rect r, struct region *g);
 
 /* Blend a color, scaled by coverage 0..255, into one pixel. */
 uint32_t premultiply(uint32_t color);

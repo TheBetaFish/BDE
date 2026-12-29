@@ -162,7 +162,7 @@ field_draw(struct surface *s, struct rect r, const struct field *f,
 	round_fill(s, r, round, round, theme.field, theme.field);
 	round_line(s, r, round, round, active ? 2 : 1, active ? theme.accent :
 	    theme.line);
-	s->clip = rect_and(clip, (struct rect){ r.x + 4, r.y, r.w - 8, r.h });
+	surface_clip(s, (struct rect){ r.x + 4, r.y, r.w - 8, r.h });
 	if (f->text[0] == '\0' && hint != NULL)
 		text(s, x + 2, y, hint, 14, 0, theme.soft);
 	if (f->all && active)

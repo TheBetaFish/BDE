@@ -440,7 +440,7 @@ bar_paint(void)
 		}
 	}
 	bar_dirty = false;
-	damage(bar_rect());
+	damage_changes(bar, all, 0, bar_rect().y);
 }
 
 static void
@@ -1314,7 +1314,8 @@ shell_paint(void)
 			continue;
 		o->paint(o->pic);
 		o->dirty = false;
-		damage(o->motion.at);
+		damage_changes(o->pic, (struct rect){ 0, 0, o->pic->w,
+		    o->pic->h }, o->motion.at.x, o->motion.at.y);
 	}
 }
 

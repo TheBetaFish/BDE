@@ -2,8 +2,163 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef GFX_ALONE
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#endif
 
 #include "gfx.h"
+
+/* ---- Work for all of the processor's cores ----
+ *
+ * Big things are drawn in bands of rows. Threads that are started once wait
+ * for them, and whoever has something to draw does its part, too. A band never
+ * needs what's drawn in another one, so the picture is the same no matter how
+ * many threads there are, and in which order they come. */
+
+struct work {
+	struct surface *to, *from, *other;
+	struct rect r;			/* what is drawn */
+	struct rect c;			/* the part of it that's seen */
+	struct rect hole;
+	int x, y;			/* where the source's corner goes */
+	unsigned a;
+	int edge;
+	float tr, br, blur;
+	const float *across;
+	uint32_t top, bottom;
+	uint64_t *sums;
+	bool *changed;
+};
+
+typedef void (*band_fn)(const struct work *, int from, int to);
+
+#ifdef GFX_ALONE
+static void
+spread(band_fn fn, const struct work *w, int from, int to, int64_t cost)
+{
+	(void)cost;
+	fn(w, from, to);
+}
+#else
+enum { MOST_THREADS = 8, WORTH_IT = 50000 };
+
+static struct {
+	pthread_once_t once;
+	pthread_mutex_t user;		/* held by whoever has work done */
+	pthread_mutex_t lock;		/* for everything below */
+	pthread_cond_t begin, end;
+	int threads;			/* with the one that asks */
+	band_fn fn;
+	const struct work *work;
+	int next, to, step;		/* rows that nobody has taken yet */
+	int busy;			/* threads that are drawing */
+} pool = { .once = PTHREAD_ONCE_INIT, .user = PTHREAD_MUTEX_INITIALIZER,
+	.lock = PTHREAD_MUTEX_INITIALIZER, .begin = PTHREAD_COND_INITIALIZER,
+	.end = PTHREAD_COND_INITIALIZER };
+
+/* Draw bands for as long as there are any. The lock is held outside of fn. */
+static void
+bands_draw(void)
+{
+	while (pool.next < pool.to) {
+		band_fn fn = pool.fn;
+		const struct work *w = pool.work;
+		int from = pool.next, to = from + pool.step;
+
+		to = to > pool.to ? pool.to : to;
+		pool.next = to;
+		pool.busy++;
+		pthread_mutex_unlock(&pool.lock);
+		fn(w, from, to);
+		pthread_mutex_lock(&pool.lock);
+		pool.busy--;
+	}
+}
+
+static void *
+worker(void *arg)
+{
+	(void)arg;
+	pthread_mutex_lock(&pool.lock);
+	for (;;) {
+		bands_draw();
+		if (pool.busy == 0)
+			pthread_cond_signal(&pool.end);
+		pthread_cond_wait(&pool.begin, &pool.lock);
+	}
+	return NULL;
+}
+
+/* One for each core, or as many as BDE_THREADS says. */
+static void
+pool_start(void)
+{
+	const char *wish = getenv("BDE_THREADS");
+	long n = wish != NULL ? atol(wish) : sysconf(_SC_NPROCESSORS_ONLN);
+	pthread_attr_t attr;
+	sigset_t all, before;
+	pthread_t thread;
+
+	n = n < 1 ? 1 : n > MOST_THREADS ? MOST_THREADS : n;
+	pool.threads = 1;
+	if (n == 1 || pthread_attr_init(&attr) != 0)
+		return;
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	/* Signals are for the others. */
+	sigfillset(&all);
+	pthread_sigmask(SIG_SETMASK, &all, &before);
+	while (pool.threads < n && pthread_create(&thread, &attr, worker,
+	    NULL) == 0)
+		pool.threads++;
+	pthread_sigmask(SIG_SETMASK, &before, NULL);
+	pthread_attr_destroy(&attr);
+}
+
+/* Have fn draw these rows. The cost is about how many pixels it is; it's not
+ * worth waking anyone for a few. */
+static void
+spread(band_fn fn, const struct work *w, int from, int to, int64_t cost)
+{
+	int bands;
+
+	if (from >= to)
+		return;
+	if (cost >= WORTH_IT)
+		pthread_once(&pool.once, pool_start);
+	/* Another thread may be using them, such as the one that draws the
+	 * background. Then it's done without them. */
+	if (cost < WORTH_IT || pool.threads < 2 ||
+	    pthread_mutex_trylock(&pool.user) != 0) {
+		fn(w, from, to);
+		return;
+	}
+	/* More bands than threads, because some are done sooner. */
+	bands = cost / (WORTH_IT / 4) < pool.threads * 3 ? (int)(cost /
+	    (WORTH_IT / 4)) : pool.threads * 3;
+	pthread_mutex_lock(&pool.lock);
+	pool.fn = fn;
+	pool.work = w;
+	pool.next = from;
+	pool.to = to;
+	pool.step = (to - from + bands - 1) / bands;
+	pthread_cond_broadcast(&pool.begin);
+	bands_draw();
+	while (pool.busy > 0)
+		pthread_cond_wait(&pool.end, &pool.lock);
+	pthread_mutex_unlock(&pool.lock);
+	pthread_mutex_unlock(&pool.user);
+}
+#endif
+
+static int64_t
+area(struct rect r)
+{
+	return (int64_t)r.w * r.h;
+}
+
+/* ---- Pictures ---- */
 
 struct surface *
 surface_new(int w, int h)
@@ -40,9 +195,21 @@ surface_view(struct surface *s, struct rect r)
 	v.h = r.h;
 	v.stride = s->stride;
 	v.px = s->px + (size_t)r.y * s->stride + r.x;
-	v.clip = (struct rect){ 0, 0, r.w, r.h };
+	v.clip = rect_and(r, s->clip);
+	v.clip.x -= r.x;
+	v.clip.y -= r.y;
 	v.owned = false;
+	v.sums = NULL;
 	return v;
+}
+
+struct rect
+surface_clip(struct surface *s, struct rect r)
+{
+	struct rect before = s->clip;
+
+	s->clip = rect_and(before, r);
+	return before;
 }
 
 void
@@ -52,6 +219,7 @@ surface_free(struct surface *s)
 		return;
 	if (s->owned)
 		free(s->px);
+	free(s->sums);
 	free(s);
 }
 
@@ -64,6 +232,17 @@ surface_clear(struct surface *s, uint32_t color)
 	for (y = 0; y < s->h; y++)
 		for (x = 0; x < s->w; x++)
 			s->px[(size_t)y * s->stride + x] = color;
+}
+
+void
+surface_erase(struct surface *s, struct rect r)
+{
+	int y;
+
+	r = rect_and(r, s->clip);
+	for (y = r.y; y < r.y + r.h; y++)
+		memset(s->px + (size_t)y * s->stride + r.x, 0, r.w *
+		    sizeof(*s->px));
 }
 
 bool
@@ -111,6 +290,33 @@ rect_contains(struct rect o, struct rect i)
 {
 	return i.x >= o.x && i.y >= o.y && i.x + i.w <= o.x + o.w &&
 	    i.y + i.h <= o.y + o.h;
+}
+
+void
+region_add(struct region *g, struct rect r)
+{
+	int i;
+
+	if (rect_empty(r))
+		return;
+	for (i = 0; i < g->n; i++) {
+		struct rect both = rect_or(g->r[i], r);
+
+		if (rect_contains(g->r[i], r))
+			return;
+		/* One for both, unless that's a lot more than the two. */
+		if (area(both) <= area(g->r[i]) + area(r) + REGION_SLACK) {
+			r = both;
+			g->r[i] = g->r[--g->n];
+			i = -1;
+		}
+	}
+	if (g->n == REGION_MOST) {
+		for (i = 0; i < g->n; i++)
+			r = rect_or(r, g->r[i]);
+		g->n = 0;
+	}
+	g->r[g->n++] = r;
 }
 
 static unsigned
@@ -180,23 +386,32 @@ fill(struct surface *s, struct rect r, uint32_t color)
 	gradient(s, r, color, color);
 }
 
+static void
+gradient_rows(const struct work *w, int from, int to)
+{
+	int x, y, x0 = w->c.x, x1 = w->c.x + w->c.w;
+
+	for (y = from; y < to; y++) {
+		uint32_t p = premultiply(mix(w->top, w->bottom, y - w->r.y,
+		    w->r.h - 1));
+		uint32_t *row = w->to->px + (size_t)y * w->to->stride;
+
+		if (p >> 24 == 255)
+			for (x = x0; x < x1; x++)
+				row[x] = p;
+		else
+			for (x = x0; x < x1; x++)
+				row[x] = over(row[x], p);
+	}
+}
+
 void
 gradient(struct surface *s, struct rect r, uint32_t top, uint32_t bottom)
 {
-	struct rect c = rect_and(r, s->clip);
-	int x, y;
+	struct work w = { .to = s, .r = r, .c = rect_and(r, s->clip),
+	    .top = top, .bottom = bottom };
 
-	for (y = c.y; y < c.y + c.h; y++) {
-		uint32_t p = premultiply(mix(top, bottom, y - r.y, r.h - 1));
-		uint32_t *row = s->px + (size_t)y * s->stride;
-
-		if (p >> 24 == 255)
-			for (x = c.x; x < c.x + c.w; x++)
-				row[x] = p;
-		else
-			for (x = c.x; x < c.x + c.w; x++)
-				row[x] = over(row[x], p);
-	}
+	spread(gradient_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) / 2);
 }
 
 /* How far the pixel at x, y is outside the rounded rectangle, in pixels. */
@@ -222,28 +437,38 @@ coverage(float distance)
 	return c <= 0 ? 0 : c >= 1 ? 255 : (unsigned)(c * 255 + 0.5f);
 }
 
-void
-round_fill(struct surface *s, struct rect r, float tr, float br, uint32_t top,
-    uint32_t bottom)
+static void
+round_rows(const struct work *w, int from, int to)
 {
-	struct rect c = rect_and(r, s->clip);
-	int x, y, edge = (int)ceilf(tr > br ? tr : br) + 1;
+	struct rect r = w->r;
+	int x, y, edge = w->edge;
 
-	for (y = c.y; y < c.y + c.h; y++) {
-		uint32_t color = mix(top, bottom, y - r.y, r.h - 1);
+	for (y = from; y < to; y++) {
+		uint32_t color = mix(w->top, w->bottom, y - r.y, r.h - 1);
 		uint32_t p = premultiply(color);
-		uint32_t *row = s->px + (size_t)y * s->stride;
+		uint32_t *row = w->to->px + (size_t)y * w->to->stride;
 		bool corner = y - r.y < edge || r.y + r.h - 1 - y < edge;
 
-		for (x = c.x; x < c.x + c.w; x++) {
+		for (x = w->c.x; x < w->c.x + w->c.w; x++) {
 			if (corner && (x - r.x < edge ||
 			    r.x + r.w - 1 - x < edge))
 				blend_pixel(&row[x], color, coverage(
-				    round_distance(r, tr, br, x, y)));
+				    round_distance(r, w->tr, w->br, x, y)));
 			else
 				row[x] = over(row[x], p);
 		}
 	}
+}
+
+void
+round_fill(struct surface *s, struct rect r, float tr, float br, uint32_t top,
+    uint32_t bottom)
+{
+	struct work w = { .to = s, .r = r, .c = rect_and(r, s->clip),
+	    .top = top, .bottom = bottom, .tr = tr, .br = br,
+	    .edge = (int)ceilf(tr > br ? tr : br) + 1 };
+
+	spread(round_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
 }
 
 void
@@ -371,42 +596,54 @@ line(struct surface *s, float x0, float y0, float x1, float y1, float width,
 			    y0, x1, y1) - width / 2));
 }
 
-void
-shadow(struct surface *s, struct rect r, float blur, uint32_t color,
-    struct rect hole)
+static void
+shadow_rows(const struct work *w, int from, int to)
 {
-	int m = (int)ceilf(blur * 2.5f), x, y;
-	struct rect all = { r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m };
-	struct rect c = rect_and(all, s->clip);
-	float *across;
+	struct rect r = w->r, c = w->c, hole = w->hole;
+	int x, y;
 
-	if (rect_empty(c))
-		return;
-	/* A blurred rectangle is one blurred edge times the other. */
-	across = malloc(sizeof(*across) * c.w);
-	if (across == NULL)
-		return;
-	for (x = 0; x < c.w; x++) {
-		float p = c.x + x + 0.5f;
-
-		across[x] = 0.5f * (erff((p - r.x) / blur) -
-		    erff((p - r.x - r.w) / blur));
-	}
-	for (y = c.y; y < c.y + c.h; y++) {
+	for (y = from; y < to; y++) {
 		float p = y + 0.5f;
-		float down = 255 * 0.5f * (erff((p - r.y) / blur) -
-		    erff((p - r.y - r.h) / blur));
-		uint32_t *row = s->px + (size_t)y * s->stride;
+		float down = 255 * 0.5f * (erff((p - r.y) / w->blur) -
+		    erff((p - r.y - r.h) / w->blur));
+		uint32_t *row = w->to->px + (size_t)y * w->to->stride;
 
 		for (x = 0; x < c.w; x++) {
 			if (rect_has(hole, c.x + x, y)) {
 				x = hole.x + hole.w - 1 - c.x;
 				continue;
 			}
-			blend_pixel(&row[c.x + x], color,
-			    (unsigned)(across[x] * down + 0.5f));
+			blend_pixel(&row[c.x + x], w->top,
+			    (unsigned)(w->across[x] * down + 0.5f));
 		}
 	}
+}
+
+void
+shadow(struct surface *s, struct rect r, float blur, uint32_t color,
+    struct rect hole)
+{
+	int m = (int)ceilf(blur * 2.5f), x;
+	struct rect all = { r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m };
+	struct work w = { .to = s, .r = r, .c = rect_and(all, s->clip),
+	    .hole = hole, .blur = blur, .top = color };
+	float *across;
+
+	if (rect_empty(w.c) || rect_contains(hole, w.c))
+		return;
+	/* A blurred rectangle is one blurred edge times the other. */
+	across = malloc(sizeof(*across) * w.c.w);
+	if (across == NULL)
+		return;
+	for (x = 0; x < w.c.w; x++) {
+		float p = w.c.x + x + 0.5f;
+
+		across[x] = 0.5f * (erff((p - r.x) / blur) -
+		    erff((p - r.x - r.w) / blur));
+	}
+	w.across = across;
+	spread(shadow_rows, &w, w.c.y, w.c.y + w.c.h, (area(w.c) -
+	    area(rect_and(hole, w.c))) * 3);
 	free(across);
 }
 
@@ -420,22 +657,19 @@ hash(uint32_t v)
 	return v ^ v >> 16;
 }
 
-void
-steel(struct surface *s, struct rect r, uint32_t top, uint32_t bottom,
-    int streaks)
+static void
+steel_rows(const struct work *w, int from, int to)
 {
-	struct rect c = rect_and(r, s->clip);
-	int x, y;
+	int x, y, streaks = w->edge;
 
-	gradient(s, r, top, bottom);
-	for (y = c.y; y < c.y + c.h; y++) {
-		uint32_t *row = s->px + (size_t)y * s->stride;
-		int line_tone = (int)(hash(y - r.y + 77) % (2 * streaks + 1)) -
-		    streaks;
+	for (y = from; y < to; y++) {
+		uint32_t *row = w->to->px + (size_t)y * w->to->stride;
+		int line_tone = (int)(hash(y - w->r.y + 77) % (2 * streaks +
+		    1)) - streaks;
 
-		for (x = c.x; x < c.x + c.w; x++) {
+		for (x = w->c.x; x < w->c.x + w->c.w; x++) {
 			/* Long streaks, faded into each other. */
-			unsigned at = x - r.x + hash(y * 31u) % 64;
+			unsigned at = x - w->r.x + hash(y * 31u) % 64;
 			int a = (int)(hash(y * 8191u + at / 64) %
 			    (2 * streaks + 1)) - streaks;
 			int b = (int)(hash(y * 8191u + at / 64 + 1) %
@@ -447,6 +681,17 @@ steel(struct surface *s, struct rect r, uint32_t top, uint32_t bottom,
 			    (tone > 0 ? tone : -tone) * 3);
 		}
 	}
+}
+
+void
+steel(struct surface *s, struct rect r, uint32_t top, uint32_t bottom,
+    int streaks)
+{
+	struct work w = { .to = s, .r = r, .c = rect_and(r, s->clip),
+	    .edge = streaks };
+
+	gradient(s, r, top, bottom);
+	spread(steel_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) * 4);
 }
 
 void
@@ -488,41 +733,24 @@ glass_ball(struct surface *s, float cx, float cy, float radius, uint32_t dark,
 	}
 }
 
-void
-blit(struct surface *dst, struct surface *src, struct rect from, int x, int y)
+/* Four channels with 16 bits for each, so that one multiplication does all. */
+static inline uint64_t
+wide(uint32_t p)
 {
-	struct rect r = rect_and(from, (struct rect){ 0, 0, src->w, src->h });
-	struct rect to;
-	int i, j;
-
-	x += r.x - from.x;
-	y += r.y - from.y;
-	to = rect_and((struct rect){ x, y, r.w, r.h }, dst->clip);
-	for (j = 0; j < to.h; j++) {
-		uint32_t *d = dst->px + (size_t)(to.y + j) * dst->stride + to.x;
-		uint32_t *p = src->px + (size_t)(r.y + to.y - y + j) *
-		    src->stride + r.x + to.x - x;
-
-		for (i = 0; i < to.w; i++)
-			d[i] = over(d[i], p[i]);
-	}
+	return (p | (uint64_t)p << 24) & 0x00ff00ff00ff00ff;
 }
 
-void
-blit_opaque(struct surface *dst, struct surface *src, struct rect from, int x,
-    int y)
+static inline uint32_t
+narrow(uint64_t w)
 {
-	struct rect r = rect_and(from, (struct rect){ 0, 0, src->w, src->h });
-	struct rect to;
-	int j;
+	return (uint32_t)(w | w >> 24);
+}
 
-	x += r.x - from.x;
-	y += r.y - from.y;
-	to = rect_and((struct rect){ x, y, r.w, r.h }, dst->clip);
-	for (j = 0; j < to.h; j++)
-		memcpy(dst->px + (size_t)(to.y + j) * dst->stride + to.x,
-		    src->px + (size_t)(r.y + to.y - y + j) * src->stride + r.x +
-		    to.x - x, sizeof(uint32_t) * to.w);
+/* t of 0 is a, 256 is b. */
+static inline uint64_t
+wide_between(uint64_t a, uint64_t b, unsigned t)
+{
+	return (a * (256 - t) + b * t) >> 8 & 0x00ff00ff00ff00ff;
 }
 
 /* All four channels times a/256. */
@@ -533,75 +761,145 @@ fade(uint32_t p, unsigned a)
 	    ((p >> 8 & 0x00ff00ff) * a & 0xff00ff00);
 }
 
-void
-blit_alpha(struct surface *dst, struct surface *src, int x, int y, int alpha)
+static void
+blit_rows(const struct work *w, int from, int to)
 {
-	struct rect to = rect_and((struct rect){ x, y, src->w, src->h },
-	    dst->clip);
-	unsigned a = alpha + (alpha >> 7);
-	int i, j;
+	int i, y;
 
-	if (alpha >= 255) {
-		blit(dst, src, (struct rect){ 0, 0, src->w, src->h }, x, y);
-		return;
-	}
-	for (j = to.y; j < to.y + to.h; j++) {
-		uint32_t *d = dst->px + (size_t)j * dst->stride + to.x;
-		uint32_t *p = src->px + (size_t)(j - y) * src->stride + to.x -
-		    x;
+	for (y = from; y < to; y++) {
+		uint32_t *d = w->to->px + (size_t)y * w->to->stride + w->c.x;
+		const uint32_t *p = w->from->px + (size_t)(y - w->y) *
+		    w->from->stride + w->c.x - w->x;
 
-		for (i = 0; i < to.w; i++)
-			d[i] = over(d[i], fade(p[i], a));
+		if (w->a >= 256)
+			for (i = 0; i < w->c.w; i++)
+				d[i] = over(d[i], p[i]);
+		else
+			for (i = 0; i < w->c.w; i++)
+				d[i] = over(d[i], fade(p[i], w->a));
 	}
 }
 
-static inline uint32_t
-between(uint32_t a, uint32_t b, unsigned t)
+static void
+copy_rows(const struct work *w, int from, int to)
 {
-	return fade(a, 256 - t) + fade(b, t);
+	int y;
+
+	for (y = from; y < to; y++)
+		memcpy(w->to->px + (size_t)y * w->to->stride + w->c.x,
+		    w->from->px + (size_t)(y - w->y) * w->from->stride +
+		    w->c.x - w->x, sizeof(uint32_t) * w->c.w);
+}
+
+/* What there is of "from", with its corner at x, y */
+static struct work
+blit_work(struct surface *dst, struct surface *src, struct rect from, int x,
+    int y, unsigned a)
+{
+	struct rect r = rect_and(from, (struct rect){ 0, 0, src->w, src->h });
+
+	return (struct work){ .to = dst, .from = src, .a = a, .x = x - from.x,
+	    .y = y - from.y, .c = rect_and((struct rect){ x + r.x - from.x,
+	    y + r.y - from.y, r.w, r.h }, dst->clip) };
+}
+
+void
+blit(struct surface *dst, struct surface *src, struct rect from, int x, int y)
+{
+	struct work w = blit_work(dst, src, from, x, y, 256);
+
+	spread(blit_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
+}
+
+void
+blit_opaque(struct surface *dst, struct surface *src, struct rect from, int x,
+    int y)
+{
+	struct work w = blit_work(dst, src, from, x, y, 256);
+
+	spread(copy_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) / 3);
+}
+
+void
+blit_alpha(struct surface *dst, struct surface *src, int x, int y, int alpha)
+{
+	struct work w = blit_work(dst, src, (struct rect){ 0, 0, src->w,
+	    src->h }, x, y, alpha + (alpha >> 7));
+
+	spread(blit_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
+}
+
+static void
+stretch_rows(const struct work *w, int from, int to)
+{
+	struct surface *src = w->from;
+	/* Positions in the source have 16 bits after the point. */
+	int64_t sx = ((int64_t)src->w << 16) / w->r.w;
+	int64_t sy = ((int64_t)src->h << 16) / w->r.h;
+	int x, y;
+
+	for (y = from; y < to; y++) {
+		int64_t fy = (y - w->r.y) * sy + sy / 2 - 32768;
+		int64_t fx = (w->c.x - w->r.x) * sx + sx / 2 - 32768;
+		int y0 = (int)(fy >> 16), y1 = y0 + 1, last = -9;
+		unsigned ty = fy >> 8 & 255;
+		uint32_t *d = w->to->px + (size_t)y * w->to->stride;
+		const uint32_t *p, *q;
+		uint64_t left = 0, right = 0;
+
+		y0 = y0 < 0 ? 0 : y0;
+		y1 = y1 >= src->h ? src->h - 1 : y1;
+		p = src->px + (size_t)y0 * src->stride;
+		q = src->px + (size_t)y1 * src->stride;
+		for (x = w->c.x; x < w->c.x + w->c.w; x++, fx += sx) {
+			int x0 = (int)(fx >> 16), x1 = x0 + 1;
+			uint32_t c;
+
+			/* Often it's still between the same two columns, or
+			 * between the next two. */
+			if (x0 != last) {
+				int a = x0 < 0 ? 0 : x0;
+
+				x1 = x1 >= src->w ? src->w - 1 : x1;
+				left = x0 == last + 1 ? right : wide_between(
+				    wide(p[a]), wide(q[a]), ty);
+				right = wide_between(wide(p[x1]), wide(q[x1]),
+				    ty);
+				last = x0;
+			}
+			c = narrow(wide_between(left, right, fx >> 8 & 255));
+			d[x] = over(d[x], w->a >= 256 ? c : fade(c, w->a));
+		}
+	}
 }
 
 void
 blit_stretched(struct surface *dst, struct surface *src, struct rect to,
     int alpha)
 {
-	struct rect r = rect_and(to, dst->clip);
-	unsigned a = alpha + (alpha >> 7);
-	int64_t sx, sy;
+	struct work w = { .to = dst, .from = src, .r = to, .c = rect_and(to,
+	    dst->clip), .a = alpha + (alpha >> 7) };
+
+	if (to.w == src->w && to.h == src->h)
+		blit_alpha(dst, src, to.x, to.y, alpha);
+	else if (!rect_empty(to))
+		spread(stretch_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) * 3);
+}
+
+static void
+between_rows(const struct work *w, int from, int to)
+{
 	int x, y;
 
-	if (to.w == src->w && to.h == src->h) {
-		blit_alpha(dst, src, to.x, to.y, alpha);
-		return;
-	}
-	if (rect_empty(to))
-		return;
-	/* Positions in the source have 16 bits after the point. */
-	sx = ((int64_t)src->w << 16) / to.w;
-	sy = ((int64_t)src->h << 16) / to.h;
-	for (y = r.y; y < r.y + r.h; y++) {
-		int64_t fy = (y - to.y) * sy + sy / 2 - 32768;
-		int64_t fx = (r.x - to.x) * sx + sx / 2 - 32768;
-		int y0 = (int)(fy >> 16), y1 = y0 + 1;
-		unsigned ty = fy >> 8 & 255;
-		uint32_t *d = dst->px + (size_t)y * dst->stride;
-		const uint32_t *p, *q;
+	for (y = from; y < to; y++) {
+		uint32_t *d = w->to->px + (size_t)y * w->to->stride;
+		const uint32_t *p = w->from->px + (size_t)y * w->from->stride;
+		const uint32_t *q = w->other->px + (size_t)y *
+		    w->other->stride;
 
-		y0 = y0 < 0 ? 0 : y0;
-		y1 = y1 >= src->h ? src->h - 1 : y1;
-		p = src->px + (size_t)y0 * src->stride;
-		q = src->px + (size_t)y1 * src->stride;
-		for (x = r.x; x < r.x + r.w; x++, fx += sx) {
-			int x0 = (int)(fx >> 16), x1 = x0 + 1;
-			unsigned tx = fx >> 8 & 255;
-			uint32_t c;
-
-			x0 = x0 < 0 ? 0 : x0;
-			x1 = x1 >= src->w ? src->w - 1 : x1;
-			c = between(between(p[x0], p[x1], tx),
-			    between(q[x0], q[x1], tx), ty);
-			d[x] = over(d[x], a >= 256 ? c : fade(c, a));
-		}
+		for (x = w->c.x; x < w->c.x + w->c.w; x++)
+			d[x] = narrow(wide_between(wide(p[x]), wide(q[x]),
+			    w->a)) | 0xff000000;
 	}
 }
 
@@ -609,16 +907,109 @@ void
 blit_between(struct surface *dst, struct surface *a, struct surface *b,
     struct rect r, int t)
 {
-	int x, y;
+	struct work w = { .to = dst, .from = a, .other = b, .a = t,
+	    .c = rect_and(r, dst->clip) };
 
-	r = rect_and(r, dst->clip);
-	for (y = r.y; y < r.y + r.h; y++) {
-		uint32_t *d = dst->px + (size_t)y * dst->stride;
-		uint32_t *p = a->px + (size_t)y * a->stride;
-		uint32_t *q = b->px + (size_t)y * b->stride;
+	spread(between_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
+}
 
-		for (x = r.x; x < r.x + r.w; x++)
-			d[x] = between(p[x], q[x], t) | 0xff000000;
+/* ---- What has changed ----
+ *
+ * A picture is often drawn again when little of it is any different. It's
+ * divided into tiles, and there's a number for each that depends on all of its
+ * pixels: when that's the same as before, then so is the tile. (Two different
+ * tiles in a row would have the same number once in 2^64 times or so.) */
+
+enum { TILE_W = 64, TILE_H = 16 };
+
+static uint64_t
+tile_sum(const struct surface *s, int x, int y)
+{
+	static const uint64_t odd = 0x9e3779b97f4a7c15;
+	uint64_t h[4] = { 1, 2, 3, 4 }, v[4];
+	int w = s->w - x < TILE_W ? s->w - x : TILE_W, i, k, end = y + TILE_H;
+
+	for (end = end > s->h ? s->h : end; y < end; y++) {
+		const uint32_t *p = s->px + (size_t)y * s->stride + x;
+
+		for (i = 0; i < w; i += 8) {
+			if (w - i >= 8)
+				memcpy(v, p + i, sizeof(v));
+			else {
+				memset(v, 0, sizeof(v));
+				memcpy(v, p + i, (w - i) * sizeof(*p));
+			}
+			for (k = 0; k < 4; k++) {
+				h[k] = (h[k] ^ v[k]) * odd;
+				h[k] ^= h[k] >> 29;
+			}
+		}
+	}
+	for (i = 1; i < 4; i++) {
+		h[0] = (h[0] ^ h[i]) * odd;
+		h[0] ^= h[0] >> 29;
+	}
+	return h[0];
+}
+
+/* The rows are rows of tiles here. */
+static void
+tile_rows(const struct work *w, int from, int to)
+{
+	int across = (w->to->w + TILE_W - 1) / TILE_W, x, y;
+
+	for (y = from; y < to; y++)
+		for (x = w->c.x; x < w->c.x + w->c.w; x++) {
+			uint64_t sum = tile_sum(w->to, x * TILE_W, y * TILE_H);
+			size_t i = (size_t)y * across + x;
+
+			w->changed[i] = sum != w->sums[i];
+			w->sums[i] = sum;
+		}
+}
+
+void
+surface_changes(struct surface *s, struct rect r, struct region *g)
+{
+	int across = (s->w + TILE_W - 1) / TILE_W;
+	int down = (s->h + TILE_H - 1) / TILE_H, x, y, x0;
+	struct rect all = { 0, 0, s->w, s->h };
+	size_t n = (size_t)across * down;
+	struct work w = { .to = s };
+	bool first = s->sums == NULL;
+
+	r = rect_and(r, all);
+	if (rect_empty(r))
+		return;
+	if (first) {
+		/* The marks are kept behind the numbers. */
+		s->sums = calloc(n, sizeof(*s->sums) + sizeof(bool));
+		region_add(g, all);
+		if (s->sums == NULL)
+			return;
+		r = all;
+	}
+	w.sums = s->sums;
+	w.changed = (bool *)(s->sums + n);
+	w.c.x = r.x / TILE_W;
+	w.c.y = r.y / TILE_H;
+	w.c.w = (r.x + r.w - 1) / TILE_W + 1 - w.c.x;
+	w.c.h = (r.y + r.h - 1) / TILE_H + 1 - w.c.y;
+	spread(tile_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) * TILE_W *
+	    TILE_H / 2);
+	if (first)
+		return;
+	for (y = w.c.y; y < w.c.y + w.c.h; y++) {
+		const bool *row = w.changed + (size_t)y * across;
+
+		for (x = w.c.x; x < w.c.x + w.c.w; x++) {
+			if (!row[x])
+				continue;
+			for (x0 = x; x < w.c.x + w.c.w && row[x]; x++)
+				;
+			region_add(g, rect_and(r, (struct rect){ x0 * TILE_W,
+			    y * TILE_H, (x - x0) * TILE_W, TILE_H }));
+		}
 	}
 }
 
@@ -667,15 +1058,14 @@ blur(struct surface *s, int radius)
 	free(copy);
 }
 
-struct surface *
-surface_scaled(struct surface *src, int w, int h)
+static void
+scale_rows(const struct work *w, int from, int to)
 {
-	struct surface *out = surface_new(w, h);
+	const struct surface *src = w->from;
+	struct surface *out = w->to;
 	int x, y, i, j, c;
 
-	if (out == NULL)
-		return NULL;
-	for (y = 0; y < out->h; y++) {
+	for (y = from; y < to; y++) {
 		/* The average of the area that each pixel covers. */
 		float y0 = (float)y * src->h / out->h;
 		float y1 = (float)(y + 1) * src->h / out->h;
@@ -683,7 +1073,7 @@ surface_scaled(struct surface *src, int w, int h)
 		for (x = 0; x < out->w; x++) {
 			float x0 = (float)x * src->w / out->w;
 			float x1 = (float)(x + 1) * src->w / out->w;
-			float sum[4] = { 0 }, area = 0;
+			float sum[4] = { 0 }, all = 0;
 			uint32_t p = 0;
 
 			for (j = (int)y0; j < src->h && j < y1; j++) {
@@ -698,14 +1088,25 @@ surface_scaled(struct surface *src, int w, int h)
 					for (c = 0; c < 4; c++)
 						sum[c] += a *
 						    (v >> (8 * c) & 255);
-					area += a;
+					all += a;
 				}
 			}
-			for (c = 0; c < 4 && area > 0; c++)
-				p |= (uint32_t)(sum[c] / area + 0.5f) <<
+			for (c = 0; c < 4 && all > 0; c++)
+				p |= (uint32_t)(sum[c] / all + 0.5f) <<
 				    (8 * c);
 			out->px[(size_t)y * out->stride + x] = p;
 		}
 	}
+}
+
+struct surface *
+surface_scaled(struct surface *src, int w, int h)
+{
+	struct surface *out = surface_new(w, h);
+	struct work work = { .to = out, .from = src };
+
+	if (out != NULL)
+		spread(scale_rows, &work, 0, out->h, (int64_t)src->w * src->h *
+		    2);
 	return out;
 }

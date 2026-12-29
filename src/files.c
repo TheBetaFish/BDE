@@ -1432,7 +1432,7 @@ files_paint(struct window *w, struct surface *s)
 	int i;
 
 	fill(s, all, theme.paper);
-	s->clip = v;
+	all = surface_clip(s, v);
 	i = item_find(w, v.x + 10, v.y + 8);
 	for (i = i < 0 ? 0 : i; i < f->n; i++) {
 		struct rect r = item_rect(w, i);

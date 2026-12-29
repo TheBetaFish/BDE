@@ -26,6 +26,7 @@ done
 chmod +x "$dir/start" "$dir/crash" "$dir/hang"
 
 cat >"$dir/script" <<END
+check on
 wait 100
 # Found by one of its words, and started from the menu
 key super

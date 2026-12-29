@@ -4,6 +4,7 @@
  * tests. A line of it is one of
  *   move X Y | down [N] | up [N] | click X Y [N] | double X Y | drag X Y X2 Y2
  *   to X Y (in steps) | wheel N | type TEXT | key [super+][ctrl+][alt+][shift+]NAME
+ *   check on    (see that no change to the screen is ever missed)
  *   hold MODIFIER | let MODIFIER | wait MS | size W H | shot FILE.ppm
  */
 #include <errno.h>
@@ -176,6 +177,8 @@ step(char *line)
 		input_key(code_of(rest), true);
 	else if (strcmp(cmd, "let") == 0)
 		input_key(code_of(rest), false);
+	else if (strcmp(cmd, "check") == 0)
+		output.check = strcmp(rest, "on") == 0;
 	else if (strcmp(cmd, "wait") == 0 && n == 1)
 		next = now_ms() + a;
 	else if (strcmp(cmd, "size") == 0 && n == 2) {

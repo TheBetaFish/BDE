@@ -14,7 +14,7 @@
 #include "shell.h"
 #include "wall.h"
 
-enum { GRIP = 5, MAXDAMAGE = 16, GHOSTS = 8 };
+enum { GRIP = 5, GHOSTS = 8 };
 
 enum hit { HIT_NONE = 0, HIT_LEFT = 1, HIT_RIGHT = 2, HIT_TOP = 4,
 	HIT_BOTTOM = 8, HIT_TITLE = 16, HIT_INSIDE, HIT_CLOSE, HIT_MAX,
@@ -38,8 +38,7 @@ struct window *tasks[MAXWINDOWS];
 int nwindows;
 static struct window *focused;
 static unsigned uses, ids;
-static struct rect damaged[MAXDAMAGE];
-static int ndamaged;
+static struct region damaged;
 static bool quitting;
 static bool moved_under;	/* the pointer may be over something else now */
 
@@ -71,28 +70,30 @@ static char *clipboard;
 void
 damage(struct rect r)
 {
+	region_add(&damaged, rect_and(r, (struct rect){ 0, 0, screen->w,
+	    screen->h }));
+}
+
+/* This part of a picture was painted again, and its corner is at x, y on the
+ * screen. Only what's different there now has to be drawn. */
+void
+damage_changes(struct surface *pic, struct rect part, int x, int y)
+{
+	struct region changes = { .n = 0 };
 	int i;
 
-	r = rect_and(r, (struct rect){ 0, 0, screen->w, screen->h });
-	if (rect_empty(r))
-		return;
-	for (i = 0; i < ndamaged; i++) {
-		if (rect_contains(damaged[i], r))
-			return;
-		if (!rect_empty(rect_and(damaged[i], r)) ||
-		    ndamaged == MAXDAMAGE) {
-			r = rect_or(damaged[i], r);
-			damaged[i] = damaged[--ndamaged];
-			i = -1;
-		}
+	surface_changes(pic, part, &changes);
+	for (i = 0; i < changes.n; i++) {
+		changes.r[i].x += x;
+		changes.r[i].y += y;
+		damage(changes.r[i]);
 	}
-	damaged[ndamaged++] = r;
 }
 
 void
 output_redraw(void)
 {
-	ndamaged = 0;
+	damaged.n = 0;
 	damage((struct rect){ 0, 0, screen->w, screen->h });
 }
 
@@ -274,6 +275,13 @@ window_next(const struct app *app, struct window *after)
 void
 window_dirty(struct window *w)
 {
+	window_dirty_part(w, (struct rect){ 0, 0, w->w, w->h });
+}
+
+void
+window_dirty_part(struct window *w, struct rect r)
+{
+	w->part = w->dirty ? rect_or(w->part, r) : r;
 	w->dirty = true;
 }
 
@@ -620,51 +628,79 @@ frame_paint(struct window *w, struct surface *s, bool active)
 	    theme.title_ink : theme.dim_ink);
 }
 
-static void
-window_paint(struct window *w)
-{
-	bool active = window_focused(w), all = w->frame_dirty;
-	int round = w->maximized ? 0 : corner(), width = w->at.w;
-	int height = w->at.h, i;
-	struct rect frame = { 0, 0, width, height };
-	struct surface *s = w->pic, view;
+static void picture_check(const char *, const struct surface *,
+    const struct surface *);
 
-	if (s == NULL || s->w != width || s->h != height) {
-		surface_free(s);
-		s = w->pic = surface_new(width, height);
-		if (s == NULL)
-			die("no memory for a window");
-		all = true;
-	}
-	if (all)
-		frame_paint(w, s, active);
+/* Everything in this part of the window's picture */
+static void
+window_draw(struct window *w, struct surface *s, struct rect part)
+{
+	bool active = window_focused(w);
+	int round = w->maximized ? 0 : corner(), i, c = round + 1;
+	struct rect frame = { 0, 0, s->w, s->h };
+	struct surface view;
+
+	s->clip = part;
+	/* The line around it is a bit see-through, so it can't be drawn over the
+	 * last one. */
+	surface_erase(s, (struct rect){ 0, TITLE, BORDER, s->h - TITLE });
+	surface_erase(s, (struct rect){ s->w - BORDER, TITLE, BORDER, s->h -
+	    TITLE });
+	surface_erase(s, (struct rect){ 0, s->h - BORDER, s->w, BORDER });
+	frame_paint(w, s, active);
 	view = surface_view(s, (struct rect){ BORDER, TITLE, w->w, w->h });
 	w->app->paint(w, &view);
-	if (round > 0) {
-		int c = round + 1;
-
-		for (i = 0; i < 4; i++) {
-			if (!all && i < 2)
-				continue;
-			s->clip = (struct rect){ i & 1 ? width - c : 0,
-			    i & 2 ? height - c : 0, c, c };
-			round_cut(s, frame, round, round);
-		}
-		s->clip = frame;
+	for (i = 0; i < 4 && round > 0; i++) {
+		surface_clip(s, (struct rect){ i & 1 ? s->w - c : 0, i & 2 ?
+		    s->h - c : 0, c, c });
+		round_cut(s, frame, round, round);
+		s->clip = part;
 	}
-	if (!all)
-		s->clip = (struct rect){ 0, TITLE, width, height - TITLE };
 	round_line(s, frame, round, round, 1, active ? theme.frame :
 	    theme.frame_dim);
 	s->clip = frame;
+}
+
+/* For tests: a window that was painted in part looks as if it was painted
+ * from scratch. */
+static void
+window_check(struct window *w)
+{
+	struct surface *s = surface_new(w->pic->w, w->pic->h);
+
+	if (s == NULL)
+		die("no memory for a window");
+	window_draw(w, s, s->clip);
+	picture_check(w->title, w->pic, s);
+	surface_free(s);
+}
+
+static void
+window_paint(struct window *w)
+{
+	int width = w->at.w, height = w->at.h;
+	struct rect all = { 0, 0, width, height }, part = w->part;
+
+	if (w->pic == NULL || w->pic->w != width || w->pic->h != height) {
+		surface_free(w->pic);
+		w->pic = surface_new(width, height);
+		if (w->pic == NULL)
+			die("no memory for a window");
+		w->frame_dirty = true;
+	}
+	/* The border goes with what's beside it. */
+	part = rect_and((struct rect){ part.x, part.y + TITLE, part.w + 2 *
+	    BORDER, part.h + BORDER }, (struct rect){ 0, TITLE, width,
+	    height - TITLE });
+	if (w->frame_dirty)
+		part = all;
+	window_draw(w, w->pic, part);
+	if (output.check && part.h < height - TITLE)
+		window_check(w);
+	w->dirty = w->frame_dirty = false;
+	damage_changes(w->pic, part, w->at.x, w->at.y);
 	if (w->motion.length > 0)
 		damage_window(w);
-	else if (all)
-		damage(w->at);
-	else
-		damage((struct rect){ w->at.x, w->at.y + TITLE, width,
-		    height - TITLE });
-	w->dirty = w->frame_dirty = false;
 }
 
 /* ---- The background ---- */
@@ -852,6 +888,39 @@ compose(struct rect r)
 	screen->clip = (struct rect){ 0, 0, screen->w, screen->h };
 }
 
+/* For tests: these are the same. */
+static void
+picture_check(const char *what, const struct surface *is,
+    const struct surface *should)
+{
+	int x, y;
+
+	for (y = 0; y < is->h; y++)
+		for (x = 0; x < is->w; x++) {
+			uint32_t a = is->px[(size_t)y * is->stride + x];
+			uint32_t b = should->px[(size_t)y * should->stride + x];
+
+			if (a != b)
+				die("%s is out of date at %d, %d: %08x, not "
+				    "%08x", what, x, y, a, b);
+		}
+}
+
+/* For tests: the screen looks as if all of it was drawn again. */
+static void
+screen_check(void)
+{
+	struct surface *is = screen, *should = surface_new(is->w, is->h);
+
+	if (should == NULL)
+		die("no memory for a screen");
+	screen = should;
+	compose(should->clip);
+	screen = is;
+	picture_check("the screen", is, should);
+	surface_free(should);
+}
+
 static bool
 moving(void)
 {
@@ -926,12 +995,14 @@ render(int64_t now)
 			if (stack[i]->dirty || stack[i]->frame_dirty)
 				window_paint(stack[i]);
 	shell_paint();
-	if (ndamaged == 0)
-		return;
-	for (i = 0; i < ndamaged; i++)
-		compose(damaged[i]);
-	output.present(screen, damaged, ndamaged);
-	ndamaged = 0;
+	if (damaged.n > 0) {
+		for (i = 0; i < damaged.n; i++)
+			compose(damaged.r[i]);
+		output.present(screen, damaged.r, damaged.n);
+		damaged.n = 0;
+	}
+	if (output.check)
+		screen_check();
 }
 
 static bool
@@ -943,7 +1014,7 @@ render_needed(void)
 		if (!stack[i]->minimized && (stack[i]->dirty ||
 		    stack[i]->frame_dirty))
 			return true;
-	return ndamaged > 0 || moving() || shell_needs_paint();
+	return damaged.n > 0 || moving() || shell_needs_paint();
 }
 
 /* ---- The mouse ---- */
@@ -1596,7 +1667,7 @@ output_resized(int w, int h)
 	screen = surface_new(w, h);
 	if (screen == NULL)
 		die("no memory for a screen of %dx%d", w, h);
-	ndamaged = 0;
+	damaged.n = 0;
 	wall_fit(w, h);
 	shell_resized();
 	windows_fit();

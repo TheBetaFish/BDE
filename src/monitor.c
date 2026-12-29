@@ -291,7 +291,7 @@ graph(struct surface *s, struct rect r, const char *name, const char *value,
     const float *v, uint32_t color)
 {
 	struct rect in = { r.x, r.y + 24, r.w, r.h - 24 };
-	struct rect clip = s->clip;
+	struct rect clip;
 	int i;
 
 	text(s, r.x, r.y + 15, name, 13, TEXT_BOLD, theme.ink);
@@ -301,7 +301,7 @@ graph(struct surface *s, struct rect r, const char *name, const char *value,
 	for (i = 1; i < 4; i++)
 		fill(s, (struct rect){ in.x, in.y + in.h * i / 4, in.w, 1 },
 		    mix(theme.field, theme.line, 45, 100));
-	s->clip = in;
+	clip = surface_clip(s, in);
 	for (i = 0; i < in.w; i++) {
 		/* Between two samples it goes in a straight line. */
 		float at = (float)i * (SAMPLES - 1) / (in.w - 1);
@@ -345,7 +345,7 @@ monitor_paint(struct window *w, struct surface *s)
 
 	scroll_size(&m->scroll, m->n * ROW + 4, v.h);
 	off = (int)m->scroll.at;
-	s->clip = v;
+	all = surface_clip(s, v);
 	for (i = off / ROW; i < m->n; i++) {
 		struct process *p = &m->list[i];
 		struct rect r = { 4, v.y + 2 + i * ROW - off, s->w - 18, ROW };

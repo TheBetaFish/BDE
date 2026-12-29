@@ -107,9 +107,9 @@ Build it, and start it from the desktop's terminal:
 
 `apps/hello.c` has a button, too. `apps/clock.c` and `apps/snake.c` show
 animations, menus and keys. `apps/tasks.c` is made of the library's buttons,
-fields and lists, and lets the user pick files. For the menu to find an app, it needs a small `.app`
-file; [PROTOCOL.md](PROTOCOL.md) describes that, and the protocol itself, for
-those who want to use another language.
+fields and lists, and lets the user pick files. For the menu to find an app, it
+needs a small `.app` file; [PROTOCOL.md](PROTOCOL.md) describes that, and the
+protocol itself, for those who want to use another language.
 
 An app that crashes or hangs doesn't take the desktop with it. An app only gets
 the keys and the mouse for its own windows, and can't see what's in others.
@@ -123,6 +123,18 @@ the keys and the mouse for its own windows, and can't see what's in others.
 - touchpads that report fingers, more than one screen, changing the resolution
 - sound, network settings, a web browser
 - the letters of Chinese, Arabic and many others, and emoji, show as a box
+
+## How it draws
+
+Big things are drawn in bands, by a thread for each of the processor's cores (up
+to eight). They're started once, and sleep when there's nothing to do.
+`BDE_THREADS=2` in the environment sets another number; the picture is the same
+with any.
+
+Only what's different is drawn. When a window is painted again, its picture is
+compared with the last one in tiles of 64 by 16 pixels, and only the tiles that
+changed go to the screen. With `check on`, a script for the tests has every
+picture compared with one that's drawn from scratch.
 
 ## How it's put together
 

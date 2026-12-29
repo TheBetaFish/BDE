@@ -72,6 +72,9 @@ struct terminal {
 	bool selecting, selected;
 	int64_t sel_row, end_row;	/* counted from the first row ever */
 	int sel_col, end_col;
+
+	uint64_t *sums;			/* what each row looked like */
+	int nsums;
 };
 
 /* The colors that the settings offer: paper, ink, the cursor and what's
@@ -763,6 +766,8 @@ term_fd(struct window *w)
 	return t->fd;
 }
 
+static bool rows_changed(struct window *, struct terminal *, int *, int *);
+
 static void
 term_readable(struct window *w)
 {
@@ -770,6 +775,7 @@ term_readable(struct window *w)
 	unsigned char buf[16384];
 	int64_t until = now_ms() + 8;
 	ssize_t n, i;
+	int a, b;
 
 	/* As much as there is, but let the screen keep up. */
 	do {
@@ -783,7 +789,16 @@ term_readable(struct window *w)
 		for (i = 0; i < n; i++)
 			take(w, t, buf[i]);
 	} while (now_ms() < until);
-	window_dirty(w);
+	/* Often it's only a row or two that's different. */
+	if (t->back > 0 || t->seen > 0)
+		window_dirty(w);
+	else if (rows_changed(w, t, &a, &b)) {
+		int h;
+
+		text_cell(settings.term_size, NULL, &h, NULL);
+		window_dirty_part(w, (struct rect){ 0, PAD + (a - 1) * h,
+		    w->w, (b - a + 3) * h });
+	}
 }
 
 /* ---- Showing it ---- */
@@ -929,26 +944,74 @@ cell_draw(struct surface *s, struct rect r, int ascent, struct cell c,
 		round_line(s, r, 0, 0, 1, look->cursor);
 }
 
+/* Which rows, from a to b, look different from the last time this was called.
+ * Only for when it's not scrolled back. */
+static bool
+rows_changed(struct window *w, struct terminal *t, int *a, int *b)
+{
+	int64_t base = t->alt ? 0 : t->pushed;
+	int x, y, n, first = -1, last = -1;
+
+	if (t->nsums != t->rows) {
+		free(t->sums);
+		t->sums = calloc(t->rows, sizeof(*t->sums));
+		if (t->sums == NULL)
+			die("no memory for a terminal");
+		t->nsums = t->rows;
+	}
+	for (y = 0; y < t->rows; y++) {
+		const struct cell *c = row_at(t, base + y, &n);
+		uint64_t h = 1;
+
+		for (x = 0; x < n; x++) {
+			h = (h ^ ((uint64_t)c[x].fg << 32 | c[x].ch)) *
+			    0x9e3779b97f4a7c15;
+			h ^= h >> 29;
+			h = (h ^ ((uint64_t)c[x].bg << 32 | c[x].attr << 1 |
+			    is_selected(t, base + y, x))) * 0x9e3779b97f4a7c15;
+			h ^= h >> 29;
+		}
+		if (y == t->y && !t->hide_cursor)
+			h += 1 + t->x * 2 + window_focused(w);
+		if (h == t->sums[y])
+			continue;
+		t->sums[y] = h;
+		first = first < 0 ? y : first;
+		last = y;
+	}
+	if (a != NULL && first >= 0) {
+		*a = first;
+		*b = last;
+	}
+	return first >= 0;
+}
+
 static void
 term_paint(struct window *w, struct surface *s)
 {
 	struct terminal *t = w->data;
 	int cw, chh, ascent, x, y, n, size = history_size(t);
 	int up = (int)ceilf(t->seen), rows = t->rows, shift;
-	struct rect all = { 0, 0, s->w, s->h };
+	struct rect all = { 0, 0, s->w, s->h }, clip = s->clip;
 	int64_t base = t->alt ? 0 : t->pushed, row = base - up;
 
 	text_cell(settings.term_size, &cw, &chh, &ascent);
+	if (clip.h == s->h)
+		rows_changed(w, t, NULL, NULL);
 	fill(s, all, scheme()->paper);
 	/* While it glides, there's a part of a row at the top and bottom. */
 	shift = (int)((up - t->seen) * chh);
 	if (shift > 0) {
-		s->clip = (struct rect){ 0, PAD, s->w, rows * chh };
+		surface_clip(s, (struct rect){ 0, PAD, s->w, rows * chh });
 		rows++;
 	}
 	for (y = 0; y < rows; y++, row++) {
 		const struct cell *cells = row_at(t, row, &n);
+		int top = PAD + y * chh - shift;
 
+		/* Letters may stick out a little. */
+		if (top - chh >= clip.y + clip.h || top + 2 * chh <= clip.y)
+			continue;
 		for (x = 0; x < t->cols; x++) {
 			struct cell c = cells != NULL && x < n ? cells[x] :
 			    (struct cell){ 0 };
@@ -963,7 +1026,7 @@ term_paint(struct window *w, struct surface *s)
 			    cursor);
 		}
 	}
-	s->clip = all;
+	s->clip = clip;
 	if (t->back > 0) {
 		int h = s->h * t->rows / (size + t->rows), top;
 
@@ -1382,6 +1445,7 @@ term_closed(struct window *w)
 		free(t->history[i].cells);
 	free(t->grid);
 	free(t->other);
+	free(t->sums);
 	free(t);
 }
 

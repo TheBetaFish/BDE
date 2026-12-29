@@ -260,6 +260,7 @@ calculator_paint(struct window *w, struct surface *s)
 	struct calculator *c = w->data;
 	struct rect r = { PAD, PAD, w->w - 2 * PAD, SHOWN - 2 * PAD };
 	int size = 28, tw = text_width(c->line.text, size, 0);
+	struct rect all;
 
 	gradient(s, (struct rect){ 0, 0, s->w, s->h }, theme.panel_top,
 	    theme.panel_bottom);
@@ -267,7 +268,7 @@ calculator_paint(struct window *w, struct surface *s)
 	round_line(s, r, 6, 6, 1, theme.line);
 	while (tw > r.w - 24 && size > 13)
 		tw = text_width(c->line.text, --size, 0);
-	s->clip = r;
+	all = surface_clip(s, r);
 	text(s, r.x + r.w - 12 - text_width(c->before, 13, 0), r.y + 22,
 	    c->before, 13, 0, theme.soft);
 	text(s, r.x + r.w - 12 - tw, r.y + 60, c->line.text, size, 0,
@@ -275,7 +276,7 @@ calculator_paint(struct window *w, struct surface *s)
 	if (c->line.text[0] == '\0')
 		text(s, r.x + r.w - 12 - text_width("0", 28, 0), r.y + 60, "0",
 		    28, 0, theme.soft);
-	s->clip = (struct rect){ 0, 0, s->w, s->h };
+	s->clip = all;
 	calculator_do(w, s, NULL);
 }
 

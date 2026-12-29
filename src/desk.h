@@ -90,6 +90,7 @@ struct window {
 	bool text;			/* the pointer is for selecting text */
 	bool above;			/* stays over the others */
 	bool minimized, maximized, dying, dirty, frame_dirty;
+	struct rect part;		/* if it's dirty: what of it */
 	int64_t tick_at;		/* 0 is never */
 	struct surface *pic;		/* what it looks like, frame included */
 	struct motion motion;
@@ -105,7 +106,9 @@ struct window *window_find(unsigned id);
 struct window *window_next(const struct app *app, struct window *after);
 void window_close(struct window *w);	/* asks the app first */
 void window_kill(struct window *w);
-void window_dirty(struct window *w);
+void window_dirty(struct window *w);	/* paint it again */
+/* Only this part of it. It's painted as usual, but the rest is clipped. */
+void window_dirty_part(struct window *w, struct rect r);
 void window_title(struct window *w, const char *title);
 bool window_focused(struct window *w);
 void window_show(struct window *w);	/* bring it to the front */
@@ -205,6 +208,7 @@ struct output {
 	int (*timeout)(void);	/* call dispatch after this many ms; or -1 */
 	void (*close)(void);
 	int interval;		/* the least time between pictures, in ms */
+	bool check;		/* that nothing was left out, for tests */
 };
 
 extern struct output output;

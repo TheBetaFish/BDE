@@ -14,6 +14,7 @@ extern struct surface *wallpaper;
 extern struct window *tasks[MAXWINDOWS];	/* in the bar's order */
 extern int nwindows;
 void damage(struct rect r);
+void damage_changes(struct surface *pic, struct rect part, int x, int y);
 struct rect grown(struct rect r, int by);
 void window_minimize(struct window *w);
 void window_toggle_max(struct window *w);

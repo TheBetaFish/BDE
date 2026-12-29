@@ -353,7 +353,11 @@ client_drawn(struct window *w, uint32_t serial, struct rect d)
 		for (x = d.x; x < d.x + d.w; x++)
 			to[x] = in[x] | 0xff000000;
 	}
-	window_dirty(w);
+	/* Around a picture of another size, there's something to fill. */
+	if (r->w == w->w && r->h == w->h)
+		window_dirty_part(w, d);
+	else
+		window_dirty(w);
 	if (r->stale)
 		memory_lend(w);
 	else {

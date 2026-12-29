@@ -682,7 +682,7 @@ editor_paint(struct window *w, struct surface *s)
 
 	text_cell(SIZE, &cw, &h, &ascent);
 	fill(s, all, theme.field);
-	s->clip = view;
+	all = surface_clip(s, view);
 	for (row = off > PAD ? (off - PAD) / h : 0; row < e->nrows; row++) {
 		int y = HEAD + PAD + row * h - off, col = 0, at = e->rows[row];
 		int end = row_end(e, row);
