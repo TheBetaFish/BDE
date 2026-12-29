@@ -1,0 +1,153 @@
+#!/bin/sh
+# SPDX-License-Identifier: 0BSD
+# Uses the desktop without a screen, and checks what came of it.
+prog=${1:-./bryair-desktop}
+dir=$(mktemp -d) || exit 1
+trap 'rm -rf "${dir:?}"' EXIT
+mkdir "$dir/home" "$dir/home/alpha" "$dir/home/beta"
+echo "a note" >"$dir/home/note.txt"
+echo "old" >"$dir/home/old.txt"
+
+cat >"$dir/script" <<END
+wait 100
+# Typing, with shift, and the size of the window
+key super+t
+wait 400
+type echo 'Hello, World! {[<|>]}' >$dir/typed; stty size >$dir/size1
+key enter
+wait 300
+key super+up
+wait 300
+type stty size >$dir/size2
+key enter
+# Copy a line by clicking it three times, and paste it
+type clear; echo copy_this_word
+key enter
+wait 300
+double 40 42
+key ctrl+shift+c
+type echo 
+hold ctrl
+hold shift
+key v
+let shift
+let ctrl
+type  >$dir/pasted
+key enter
+# Control characters, and what a terminal answers
+type sleep 100
+key enter
+wait 200
+key ctrl+c
+type stty -icanon -echo min 3 time 5; printf '\\033[5;7H\\033[6n'; dd bs=6 count=1 2>/dev/null | od -An -c >$dir/where; stty sane
+key enter
+wait 1000
+type exit
+key enter
+wait 200
+# Files: open the text file, change it, save it, and close it
+key super+e
+wait 200
+type n
+key enter
+wait 300
+type changed
+key enter
+key ctrl+z
+key ctrl+y
+key ctrl+s
+wait 100
+key super+q
+wait 200
+# Copy it, rename the folder, and throw the old one away
+type n
+key ctrl+c
+key ctrl+v
+wait 600
+type a
+key f2
+wait 100
+type gamma
+key enter
+wait 200
+type o
+key delete
+wait 200
+key super+q
+wait 100
+# The calculator, and what it worked out on the clipboard, into a terminal
+key super
+type calc
+key enter
+wait 200
+type 2+3*4^2/(1+3)-50%
+key enter
+key ctrl+c
+key super+q
+key super+t
+wait 400
+type echo 
+key ctrl+shift+v
+type  >$dir/sum
+key enter
+wait 200
+key super+q
+wait 200
+# A right click has a menu of its own: the second one is the next background
+click 900 300 3
+wait 200
+key down
+key down
+key enter
+wait 100
+# The fourth one is dark mode
+click 900 300 3
+wait 200
+key down
+key down
+key down
+key down
+key enter
+wait 600
+# Quit from the menu
+key super
+type quit
+key enter
+wait 5000
+type the desktop should have ended before this
+shot $dir/late
+END
+HOME=$dir/home XDG_CONFIG_HOME='' XDG_DATA_HOME='' SHELL=/bin/sh PS1='$ ' \
+    "$prog" -t "$dir/script"
+status=$?
+
+bad=0
+check() {	# name, expected, got
+	if [ "$2" = "$3" ]; then
+		echo "ok   $1"
+	else
+		echo "FAIL $1: expected \"$2\", got \"$3\""
+		bad=1
+	fi
+}
+get() { cat "$dir/$1" 2>/dev/null; }
+check "ends cleanly" 0 $status
+check "typing" "Hello, World! {[<|>]}" "$(get typed)"
+check "size of a terminal" "25 80" "$(get size1)"
+check "size when maximized" "37 140" "$(get size2)"
+check "copy and paste" "copy_this_word" "$(get pasted)"
+check "where the cursor is" '033 [ 5 ; 7 R' "$(get where | xargs)"
+check "the editor saves" "changed a note" "$(get home/note.txt | xargs)"
+check "copies a file" "changed a note" "$(get "home/note 2.txt" | xargs)"
+check "renames a folder" "beta gamma" \
+    "$(cd "$dir/home" && echo $(ls -d */ | tr -d /))"
+check "moves to the trash" "old" "$(get home/.local/share/Trash/files/old.txt)"
+check "the trash knows where from" "Path=$dir/home/old.txt" \
+    "$(get home/.local/share/Trash/info/old.txt.trashinfo | grep Path)"
+check "the calculator" "13.5" "$(get sum)"
+check "another background is saved" "wallpaper=1" \
+    "$(get home/.config/bryair-desktop/settings | grep wallpaper=)"
+check "dark mode is saved" "dark=1" \
+    "$(get home/.config/bryair-desktop/settings | grep dark=)"
+check "quits from the menu" "" "$(ls "$dir/late" 2>/dev/null)"
+exit $bad

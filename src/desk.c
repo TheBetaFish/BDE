@@ -1,0 +1,1754 @@
+/* SPDX-License-Identifier: 0BSD */
+/* The windows, the mouse and the keyboard, and putting it all on the
+ * screen. */
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "keys.h"
+#include "shell.h"
+#include "wall.h"
+
+enum { GRIP = 5, MAXDAMAGE = 16, GHOSTS = 8 };
+
+enum hit { HIT_NONE = 0, HIT_LEFT = 1, HIT_RIGHT = 2, HIT_TOP = 4,
+	HIT_BOTTOM = 8, HIT_TITLE = 16, HIT_INSIDE, HIT_CLOSE, HIT_MAX,
+	HIT_MIN };
+
+struct output output;
+struct surface *logo, *screen, *wallpaper;
+
+static struct surface *old_wall, *mixed_wall;	/* while one becomes the other */
+static int64_t wall_since;
+static bool wall_again;
+static int wall_fd = -1;
+static struct settings applied;
+static int64_t save_at;
+
+static struct surface *pointers[POINTER_COUNT];
+static enum pointer pointer;
+static bool no_pointer;
+static struct window *stack[MAXWINDOWS];	/* the last one is on top */
+struct window *tasks[MAXWINDOWS];
+int nwindows;
+static struct window *focused;
+static unsigned uses, ids;
+static struct rect damaged[MAXDAMAGE];
+static int ndamaged;
+static bool quitting;
+static bool moved_under;	/* the pointer may be over something else now */
+
+/* Windows that were closed, until they have faded. */
+static struct ghost {
+	struct surface *pic;
+	struct motion motion;
+} ghosts[GHOSTS];
+
+static float mouse_x, mouse_y;
+static bool held[768];
+static unsigned mods;
+static bool caps, super_alone;
+static int repeat_code;
+static int64_t repeat_at, next_frame;
+
+static struct window *hover_window, *grab, *drag;
+static enum hit hover_hit, drag_hit;
+static int drag_dx, drag_dy, down_x, down_y;
+static bool drag_moved;
+static struct rect drag_from, snap;
+static struct motion snap_motion;
+static int64_t click_at;
+static int click_x, click_y, clicks, click_button;
+static char *clipboard;
+
+/* ---- Damage: the parts of the screen that have to be drawn again ---- */
+
+void
+damage(struct rect r)
+{
+	int i;
+
+	r = rect_and(r, (struct rect){ 0, 0, screen->w, screen->h });
+	if (rect_empty(r))
+		return;
+	for (i = 0; i < ndamaged; i++) {
+		if (rect_contains(damaged[i], r))
+			return;
+		if (!rect_empty(rect_and(damaged[i], r)) ||
+		    ndamaged == MAXDAMAGE) {
+			r = rect_or(damaged[i], r);
+			damaged[i] = damaged[--ndamaged];
+			i = -1;
+		}
+	}
+	damaged[ndamaged++] = r;
+}
+
+void
+output_redraw(void)
+{
+	ndamaged = 0;
+	damage((struct rect){ 0, 0, screen->w, screen->h });
+}
+
+const struct surface *
+output_picture(void)
+{
+	return screen;
+}
+
+struct rect
+grown(struct rect r, int by)
+{
+	return (struct rect){ r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by };
+}
+
+static void
+damage_window(struct window *w)
+{
+	moved_under = true;
+	damage(grown(w->motion.length > 0 ? w->motion.at : w->at, SHADOW));
+}
+
+/* ---- Movement ---- */
+
+int
+motion_time(int usual)
+{
+	static const int percent[] = { 0, 60, 100, 180 };
+
+	return usual * percent[settings.motion] / 100;
+}
+
+void
+motion_begin(struct motion *m, struct rect from, struct rect to,
+    int alpha_from, int alpha_to, int ms)
+{
+	m->from = m->at = from;
+	m->to = to;
+	m->alpha_from = m->alpha = alpha_from;
+	m->alpha_to = alpha_to;
+	m->start = 0;			/* with the next picture */
+	m->length = motion_time(ms);
+	if (m->length == 0) {
+		m->at = to;
+		m->alpha = alpha_to;
+	}
+}
+
+bool
+motion_step(struct motion *m, int64_t now)
+{
+	float t;
+
+	if (m->length == 0)
+		return false;
+	if (m->start == 0)
+		m->start = now - 8;
+	t = (float)(now - m->start) / m->length;
+	if (t >= 1) {
+		m->length = 0;
+		m->at = m->to;
+		m->alpha = m->alpha_to;
+		return false;
+	}
+	/* Quick at first, and slower toward the end. */
+	t = 1 - (1 - t) * (1 - t) * (1 - t);
+#define PART(what) m->at.what = (int)roundf(m->from.what + \
+    (m->to.what - m->from.what) * t)
+	PART(x);
+	PART(y);
+	PART(w);
+	PART(h);
+#undef PART
+	m->alpha = (int)(m->alpha_from + (m->alpha_to - m->alpha_from) * t);
+	return true;
+}
+
+/* The same rectangle, a little smaller. */
+static struct rect
+shrunk(struct rect r, int percent)
+{
+	int w = r.w * percent / 100, h = r.h * percent / 100;
+
+	return (struct rect){ r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h };
+}
+
+/* ---- Windows ---- */
+
+bool
+window_focused(struct window *w)
+{
+	return focused == w;
+}
+
+static void
+frame_changed(struct window *w)
+{
+	if (w != NULL)
+		w->frame_dirty = true;
+	bar_changed();
+}
+
+static void
+set_focus(struct window *w)
+{
+	struct window *old = focused;
+
+	if (w != NULL)
+		w->used = ++uses;
+	if (old == w)
+		return;
+	focused = w;
+	frame_changed(old);
+	frame_changed(w);
+	if (old != NULL)
+		damage_window(old);
+	if (w != NULL)
+		damage_window(w);
+}
+
+/* The one that was used last gets the keys. */
+static void
+focus_other(void)
+{
+	struct window *best = NULL;
+	int i;
+
+	for (i = 0; i < nwindows; i++)
+		if (!stack[i]->minimized && !stack[i]->dying &&
+		    (best == NULL || stack[i]->used > best->used))
+			best = stack[i];
+	set_focus(best);
+}
+
+int
+last_used(struct window **list)
+{
+	int n, i;
+
+	for (n = 0; n < nwindows; n++) {
+		for (i = n; i > 0 && list[i - 1]->used < stack[n]->used; i--)
+			list[i] = list[i - 1];
+		list[i] = stack[n];
+	}
+	return n;
+}
+
+struct window *
+window_find(unsigned id)
+{
+	int i;
+
+	for (i = 0; i < nwindows; i++)
+		if (stack[i]->id == id && !stack[i]->dying)
+			return stack[i];
+	return NULL;
+}
+
+struct window *
+window_next(const struct app *app, struct window *after)
+{
+	int i;
+
+	for (i = 0; i < nwindows && after != NULL; i++)
+		if (tasks[i] == after) {
+			i++;
+			break;
+		}
+	for (; i < nwindows; i++)
+		if (tasks[i]->app == app && !tasks[i]->dying)
+			return tasks[i];
+	return NULL;
+}
+
+void
+window_dirty(struct window *w)
+{
+	w->dirty = true;
+}
+
+void
+windows_redraw(void)
+{
+	int i;
+
+	for (i = 0; i < nwindows; i++)
+		stack[i]->dirty = stack[i]->frame_dirty = true;
+	bar_changed();
+}
+
+void
+window_title(struct window *w, const char *title)
+{
+	if (strcmp(w->title, title) == 0)
+		return;
+	snprintf(w->title, sizeof(w->title), "%s", title);
+	frame_changed(w);
+}
+
+void
+window_tick(struct window *w, int ms)
+{
+	int64_t at = now_ms() + ms;
+
+	if (w->tick_at == 0 || at < w->tick_at)
+		w->tick_at = at;
+}
+
+/* On top of all others, except for those that stay above. */
+static void
+to_top(struct window *w)
+{
+	int i, j;
+
+	for (i = j = 0; i < nwindows; i++)
+		if (stack[i] != w)
+			stack[j++] = stack[i];
+	for (i = nwindows - 1; i > 0 && stack[i - 1]->above && !w->above; i--)
+		stack[i] = stack[i - 1];
+	stack[i] = w;
+}
+
+void
+window_show(struct window *w)
+{
+	w->put_away = false;
+	if (stack[nwindows - 1] != w) {
+		to_top(w);
+		damage_window(w);
+	}
+	if (w->minimized) {
+		w->minimized = false;
+		motion_begin(&w->motion, task_place(w), w->at, 0, 255, 220);
+		damage_window(w);
+	}
+	set_focus(w);
+}
+
+void
+window_minimize(struct window *w)
+{
+	if (w->minimized)
+		return;
+	w->minimized = true;
+	motion_begin(&w->motion, w->motion.length > 0 ? w->motion.at : w->at,
+	    task_place(w), 255, 0, 220);
+	damage(grown(w->at, SHADOW));
+	moved_under = true;
+	frame_changed(w);
+	focus_other();
+}
+
+void
+show_desktop(void)
+{
+	bool any = false;
+	int i;
+
+	for (i = 0; i < nwindows; i++)
+		any |= !stack[i]->minimized;
+	for (i = 0; i < nwindows; i++)
+		if (any && !stack[i]->minimized) {
+			window_minimize(stack[i]);
+			stack[i]->put_away = true;
+		}
+	if (any)
+		return;
+	for (i = 0; i < nwindows; i++) {
+		struct window *w = stack[i];
+
+		if (!w->put_away)
+			continue;
+		w->put_away = w->minimized = false;
+		motion_begin(&w->motion, task_place(w), w->at, 0, 255, 220);
+		damage_window(w);
+	}
+	focus_other();
+	bar_changed();
+}
+
+static void
+window_place(struct window *w, struct rect at)
+{
+	int width, height;
+
+	if (at.w < w->min_w + 2 * BORDER)
+		at.w = w->min_w + 2 * BORDER;
+	if (at.h < w->min_h + TITLE + BORDER)
+		at.h = w->min_h + TITLE + BORDER;
+	width = at.w - 2 * BORDER;
+	height = at.h - TITLE - BORDER;
+	damage_window(w);
+	w->motion.length = 0;
+	w->at = at;
+	damage_window(w);
+	if (width != w->w || height != w->h) {
+		w->w = width;
+		w->h = height;
+		w->frame_dirty = true;
+		if (w->app->resized != NULL)
+			w->app->resized(w);
+	}
+}
+
+/* Give it a part of the screen, or put it back where it was. */
+static void
+window_snap(struct window *w, struct rect to)
+{
+	struct rect from = w->motion.length > 0 ? w->motion.at : w->at;
+
+	if (w->fixed)
+		return;
+	if (rect_empty(to)) {
+		if (!w->maximized)
+			return;
+		w->maximized = false;
+		to = w->restore;
+	} else {
+		if (!w->maximized)
+			w->restore = w->at;
+		w->maximized = true;
+	}
+	w->whole = to.w == work_area().w;
+	w->frame_dirty = true;
+	window_place(w, to);
+	if (!w->minimized)
+		motion_begin(&w->motion, from, w->at, 255, 255, 200);
+}
+
+static struct rect
+half(bool right)
+{
+	struct rect r = work_area();
+	int w = r.w / 2;
+
+	return right ? (struct rect){ w, r.y, r.w - w, r.h } :
+	    (struct rect){ 0, r.y, w, r.h };
+}
+
+static struct rect
+quarter(bool right, bool low)
+{
+	struct rect r = half(right);
+	int h = r.h / 2;
+
+	return low ? (struct rect){ r.x, r.y + h, r.w, r.h - h } :
+	    (struct rect){ r.x, r.y, r.w, h };
+}
+
+void
+window_half(struct window *w, bool right)
+{
+	window_snap(w, half(right));
+}
+
+void
+window_toggle_max(struct window *w)
+{
+	window_snap(w, w->maximized ? (struct rect){ 0 } : work_area());
+}
+
+struct window *
+window_new(const struct app *app, void *data, const char *title, int width,
+    int height)
+{
+	struct rect area = work_area();
+	struct window *w;
+	static int step;
+
+	if (nwindows == MAXWINDOWS || (w = calloc(1, sizeof(*w))) == NULL)
+		return NULL;
+	if (width > area.w - 40)
+		width = area.w - 40;
+	if (height > area.h - TITLE - 20)
+		height = area.h - TITLE - 20;
+	w->app = app;
+	w->data = data;
+	w->id = ++ids;
+	w->w = width;
+	w->h = height;
+	w->min_w = 160;
+	w->min_h = 60;
+	snprintf(w->title, sizeof(w->title), "%s", title);
+	w->at.w = width + 2 * BORDER;
+	w->at.h = height + TITLE + BORDER;
+	/* Each one a little further down than the last. */
+	w->at.x = (area.w - w->at.w) / 2 + (step % 5 - 2) * 34;
+	w->at.y = (area.h - w->at.h) / 2 + (step % 5 - 2) * 30;
+	step += 3;
+	if (w->at.x + w->at.w > area.w)
+		w->at.x = area.w - w->at.w;
+	if (w->at.y + w->at.h > area.h)
+		w->at.y = area.h - w->at.h;
+	w->at.x = w->at.x < 0 ? 0 : w->at.x;
+	w->at.y = (w->at.y < 0 ? 0 : w->at.y) + area.y;
+	w->dirty = w->frame_dirty = true;
+	tasks[nwindows] = w;
+	stack[nwindows++] = w;
+	to_top(w);
+	motion_begin(&w->motion, shrunk(w->at, 93), w->at, 0, 255, 170);
+	damage_window(w);
+	set_focus(w);
+	return w;
+}
+
+void
+window_close(struct window *w)
+{
+	if (!w->dying && (w->app->closing == NULL || w->app->closing(w)))
+		w->dying = true;
+}
+
+void
+window_kill(struct window *w)
+{
+	w->dying = true;
+}
+
+static void
+window_reap(struct window *w)
+{
+	struct ghost *g = NULL;
+	int i, j;
+
+	damage_window(w);
+	for (i = j = 0; i < nwindows; i++)
+		if (stack[i] != w)
+			stack[j++] = stack[i];
+	for (i = j = 0; i < nwindows; i++)
+		if (tasks[i] != w)
+			tasks[j++] = tasks[i];
+	nwindows--;
+	if (hover_window == w)
+		hover_window = NULL;
+	if (grab == w)
+		grab = NULL;
+	if (drag == w) {
+		drag = NULL;
+		damage(snap);
+		snap = (struct rect){ 0 };
+	}
+	shell_forget();
+	if (focused == w)
+		focused = NULL;
+	if (w->app->closed != NULL)
+		w->app->closed(w);
+	for (i = 0; i < GHOSTS; i++)
+		if (ghosts[i].pic == NULL)
+			g = &ghosts[i];
+	if (g != NULL && w->pic != NULL && !w->minimized &&
+	    settings.motion > 0) {
+		g->pic = w->pic;
+		motion_begin(&g->motion, w->at, shrunk(w->at, 94), 255, 0,
+		    140);
+	} else
+		surface_free(w->pic);
+	free(w);
+	bar_changed();
+	if (focused == NULL)
+		focus_other();
+}
+
+static struct rect
+title_button(struct window *w, int i)
+{
+	int x = settings.buttons_left ? 5 + i * 23 : w->at.w - 27 - i * 23;
+
+	return (struct rect){ x, 4, 22, 22 };
+}
+
+static void
+frame_paint(struct window *w, struct surface *s, bool active)
+{
+	static const uint32_t ball[3][2] = { { 0xffa3201a, 0xffff8272 },
+	    { 0xff1b3f9a, 0xff6cc0fa }, { 0xff59626c, 0xffe4e9ee } };
+	int width = w->at.w, i, room, tw, x;
+
+	steel(s, (struct rect){ 0, 0, width, TITLE }, active ? theme.title_top :
+	    theme.dim_top, active ? theme.title_bottom : theme.dim_bottom,
+	    active ? 5 : 2);
+	fill(s, (struct rect){ 0, 1, width, 1 }, theme.shine);
+	fill(s, (struct rect){ 0, TITLE - 1, width, 1 }, active ? theme.frame :
+	    theme.frame_dim);
+	for (i = 0; i < 3; i++) {
+		struct rect r = title_button(w, i);
+		float cx = r.x + 11, cy = r.y + 11;
+		bool over = hover_window == w && (int)hover_hit == HIT_CLOSE +
+		    i;
+		uint32_t mark = active || over ? 0xf0ffffff : 0xb0ffffff;
+
+		if (w->fixed && i > 0)
+			break;
+		if (over)
+			glass_ball(s, cx, cy, 9.5f, 0x501b3f9a, 0x50a0d8ff);
+		if (active || over)
+			glass_ball(s, cx, cy, 7.5f, ball[i][0], ball[i][1]);
+		else
+			glass_ball(s, cx, cy, 7.5f, theme.dark ? 0xff3a424b :
+			    0xff9aa1a8, theme.dark ? 0xff66717c : 0xffd3d8dc);
+		if (i == 2)
+			mark = active || over ? 0xff2c333a : 0xb0ffffff;
+		if (i == 0) {
+			line(s, cx - 2.5f, cy - 2.5f, cx + 2.5f, cy + 2.5f,
+			    1.5f, mark);
+			line(s, cx - 2.5f, cy + 2.5f, cx + 2.5f, cy - 2.5f,
+			    1.5f, mark);
+		} else {
+			line(s, cx - 3, cy, cx + 3, cy, 1.5f, mark);
+			if (i == 1)
+				line(s, cx, cy - 3, cx, cy + 3, 1.5f, mark);
+		}
+	}
+	icon_draw(s, w->app->icon, settings.buttons_left ? width - 27 : 9, 6,
+	    18);
+	room = width - 2 * (w->fixed ? 34 : 84);
+	tw = text_width(w->title, 14, TEXT_BOLD);
+	x = tw < room ? (width - tw) / 2 : (width - room) / 2;
+	if (!theme.dark)
+		text_fit(s, x, 21, room, w->title, 14, TEXT_BOLD, 0x90ffffff);
+	text_fit(s, x, 20, room, w->title, 14, TEXT_BOLD, active ?
+	    theme.title_ink : theme.dim_ink);
+}
+
+static void
+window_paint(struct window *w)
+{
+	bool active = window_focused(w), all = w->frame_dirty;
+	int round = w->maximized ? 0 : corner(), width = w->at.w;
+	int height = w->at.h, i;
+	struct rect frame = { 0, 0, width, height };
+	struct surface *s = w->pic, view;
+
+	if (s == NULL || s->w != width || s->h != height) {
+		surface_free(s);
+		s = w->pic = surface_new(width, height);
+		if (s == NULL)
+			die("no memory for a window");
+		all = true;
+	}
+	if (all)
+		frame_paint(w, s, active);
+	view = surface_view(s, (struct rect){ BORDER, TITLE, w->w, w->h });
+	w->app->paint(w, &view);
+	if (round > 0) {
+		int c = round + 1;
+
+		for (i = 0; i < 4; i++) {
+			if (!all && i < 2)
+				continue;
+			s->clip = (struct rect){ i & 1 ? width - c : 0,
+			    i & 2 ? height - c : 0, c, c };
+			round_cut(s, frame, round, round);
+		}
+		s->clip = frame;
+	}
+	if (!all)
+		s->clip = (struct rect){ 0, TITLE, width, height - TITLE };
+	round_line(s, frame, round, round, 1, active ? theme.frame :
+	    theme.frame_dim);
+	s->clip = frame;
+	if (w->motion.length > 0)
+		damage_window(w);
+	else if (all)
+		damage(w->at);
+	else
+		damage((struct rect){ w->at.x, w->at.y + TITLE, width,
+		    height - TITLE });
+	w->dirty = w->frame_dirty = false;
+}
+
+/* ---- The background ---- */
+
+/* Until the new one is there, the old one is stretched. */
+static void
+wall_fit(int w, int h)
+{
+	struct surface *s = surface_new(w, h);
+
+	if (s == NULL)
+		die("no memory for a screen of %dx%d", w, h);
+	surface_clear(s, 0xff101a30);
+	if (wallpaper != NULL)
+		blit_stretched(s, wallpaper, (struct rect){ 0, 0, w, h }, 255);
+	surface_free(wallpaper);
+	surface_free(old_wall);
+	surface_free(mixed_wall);
+	old_wall = mixed_wall = NULL;
+	wallpaper = s;
+}
+
+static void
+wall_change(void)
+{
+	if (wall_busy())
+		wall_again = true;
+	else
+		wall_fd = wall_start(screen->w, screen->h);
+}
+
+static void
+wall_arrived(void)
+{
+	bool failed = false;
+	struct surface *s = wall_take(&failed);
+
+	if (wall_again) {
+		surface_free(s);
+		wall_again = false;
+		wall_change();
+		return;
+	}
+	if (failed) {
+		if (settings.wallpaper == WALL_PICTURE) {
+			toast("This picture can't be read: %s",
+			    base_name(settings.picture));
+			settings.wallpaper = WALL_PLANET;
+			desk_settings();
+		}
+		return;
+	}
+	if (s == NULL || s->w != screen->w || s->h != screen->h) {
+		surface_free(s);
+		return;
+	}
+	surface_free(old_wall);
+	old_wall = NULL;
+	if (settings.motion > 0) {
+		old_wall = wallpaper;
+		if (mixed_wall == NULL)
+			mixed_wall = surface_new(s->w, s->h);
+		wall_since = 0;
+	} else
+		surface_free(wallpaper);
+	wallpaper = s;
+	bar_wallpaper();
+	output_redraw();
+}
+
+/* ---- Putting it together ---- */
+
+static struct rect
+pointer_rect(void)
+{
+	return (struct rect){ (int)mouse_x - POINTER_HOT,
+	    (int)mouse_y - POINTER_HOT, POINTER_SIZE, POINTER_SIZE };
+}
+
+void
+box_shadow(struct surface *s, struct rect r, int size, int alpha)
+{
+	struct rect hole = grown(r, -14);
+
+	if (!settings.shadows || alpha <= 0)
+		return;
+	if (hole.w <= 0 || hole.h <= 0)
+		hole = (struct rect){ 0 };
+	r.y += size * 2 / 5;
+	shadow(s, r, size, (uint32_t)((size > 10 ? 0xa0 : 0x70) * alpha / 255)
+	    << 24 | 0x000814, hole);
+}
+
+static void
+picture_draw(struct surface *pic, struct rect at, int alpha, bool flat,
+    bool active)
+{
+	if (pic == NULL || rect_empty(rect_and(grown(at, SHADOW),
+	    screen->clip)))
+		return;
+	if (!flat)
+		box_shadow(screen, at, active ? 16 : 9, alpha);
+	blit_stretched(screen, pic, at, alpha);
+}
+
+static bool
+window_visible(struct window *w)
+{
+	return w->pic != NULL && (!w->minimized || w->motion.length > 0);
+}
+
+/* The background and the windows from the lowest to this one. What a window
+ * covers completely isn't drawn at all, however many are under it. */
+static void
+compose_windows(struct rect r, int top)
+{
+	struct rect in = { 0 }, around;
+	struct window *w = NULL;
+	bool moves;
+
+	if (rect_empty(r))
+		return;
+	for (; top >= 0; top--) {
+		w = stack[top];
+		moves = w->motion.length > 0;
+		around = moves ? w->motion.at : w->at;
+		if (window_visible(w) && !rect_empty(rect_and(grown(around,
+		    SHADOW), r)))
+			break;
+	}
+	if (top < 0) {
+		screen->clip = r;
+		blit_opaque(screen, old_wall != NULL && mixed_wall != NULL ?
+		    mixed_wall : wallpaper, r, r.x, r.y);
+		return;
+	}
+	/* The corners are round, so only what's inside of them is solid. */
+	if (!moves)
+		in = rect_and(w->maximized ? w->at : grown(w->at, -14), r);
+	if (rect_empty(in))
+		compose_windows(r, top - 1);
+	else {
+		int right = in.x + in.w, below = in.y + in.h;
+
+		compose_windows((struct rect){ r.x, r.y, r.w, in.y - r.y },
+		    top - 1);
+		compose_windows((struct rect){ r.x, below, r.w, r.y + r.h -
+		    below }, top - 1);
+		compose_windows((struct rect){ r.x, in.y, in.x - r.x, in.h },
+		    top - 1);
+		compose_windows((struct rect){ right, in.y, r.x + r.w - right,
+		    in.h }, top - 1);
+	}
+	screen->clip = r;
+	picture_draw(w->pic, around, moves ? w->motion.alpha : 255, !moves &&
+	    w->maximized, window_focused(w));
+}
+
+static void
+compose(struct rect r)
+{
+	int i;
+
+	compose_windows(r, nwindows - 1);
+	screen->clip = r;
+	for (i = 0; i < GHOSTS; i++)
+		if (ghosts[i].pic != NULL)
+			picture_draw(ghosts[i].pic, ghosts[i].motion.at,
+			    ghosts[i].motion.alpha, false, true);
+	if (!rect_empty(snap)) {
+		struct rect in = grown(snap_motion.at, -8);
+		int a = snap_motion.alpha * 0x58 / 255;
+
+		round_fill(screen, in, corner(), corner(), (uint32_t)a << 24 |
+		    (theme.accent_top & 0xffffff), (uint32_t)a << 24 |
+		    (theme.accent & 0xffffff));
+		round_line(screen, in, corner(), corner(), 2, (uint32_t)a * 2
+		    << 24 | (theme.accent_top & 0xffffff));
+	}
+	shell_draw(screen);
+	if (!no_pointer)
+		blit(screen, pointers[pointer], (struct rect){ 0, 0,
+		    POINTER_SIZE, POINTER_SIZE }, pointer_rect().x,
+		    pointer_rect().y);
+	screen->clip = (struct rect){ 0, 0, screen->w, screen->h };
+}
+
+static bool
+moving(void)
+{
+	int i;
+
+	for (i = 0; i < nwindows; i++)
+		if (stack[i]->motion.length > 0)
+			return true;
+	for (i = 0; i < GHOSTS; i++)
+		if (ghosts[i].pic != NULL)
+			return true;
+	return old_wall != NULL || snap_motion.length > 0;
+}
+
+static void
+step_motions(int64_t now)
+{
+	int i, t;
+
+	for (i = 0; i < nwindows; i++) {
+		struct window *w = stack[i];
+
+		if (w->motion.length == 0)
+			continue;
+		damage_window(w);
+		motion_step(&w->motion, now);
+		if (!w->minimized || w->motion.length > 0)
+			damage_window(w);
+	}
+	for (i = 0; i < GHOSTS; i++) {
+		struct ghost *g = &ghosts[i];
+
+		if (g->pic == NULL)
+			continue;
+		damage(grown(g->motion.at, SHADOW));
+		if (motion_step(&g->motion, now))
+			damage(grown(g->motion.at, SHADOW));
+		else {
+			surface_free(g->pic);
+			g->pic = NULL;
+		}
+	}
+	if (snap_motion.length > 0) {
+		damage(snap_motion.at);
+		motion_step(&snap_motion, now);
+		damage(snap_motion.at);
+	}
+	if (old_wall != NULL) {
+		if (wall_since == 0)
+			wall_since = now - 8;
+		t = (int)((now - wall_since) * 256 / (motion_time(450) + 1));
+		if (t >= 256 || mixed_wall == NULL) {
+			surface_free(old_wall);
+			surface_free(mixed_wall);
+			old_wall = mixed_wall = NULL;
+		} else
+			blit_between(mixed_wall, old_wall, wallpaper,
+			    mixed_wall->clip, t);
+		output_redraw();
+	}
+}
+
+static void
+render(int64_t now)
+{
+	int i;
+
+	step_motions(now);
+	shell_step(now);
+	for (i = 0; i < nwindows; i++)
+		if (window_visible(stack[i]) || !stack[i]->minimized)
+			if (stack[i]->dirty || stack[i]->frame_dirty)
+				window_paint(stack[i]);
+	shell_paint();
+	if (ndamaged == 0)
+		return;
+	for (i = 0; i < ndamaged; i++)
+		compose(damaged[i]);
+	output.present(screen, damaged, ndamaged);
+	ndamaged = 0;
+}
+
+static bool
+render_needed(void)
+{
+	int i;
+
+	for (i = 0; i < nwindows; i++)
+		if (!stack[i]->minimized && (stack[i]->dirty ||
+		    stack[i]->frame_dirty))
+			return true;
+	return ndamaged > 0 || moving() || shell_needs_paint();
+}
+
+/* ---- The mouse ---- */
+
+static enum hit
+hit_test(struct window *w, int x, int y)
+{
+	struct rect at = w->at;
+	int hit = HIT_NONE, i;
+	bool sizes = !w->fixed && !w->maximized;
+
+	if (w->minimized || !rect_has(sizes ? grown(at, GRIP) : at, x, y))
+		return HIT_NONE;
+	x -= at.x;
+	y -= at.y;
+	for (i = 0; i < (w->fixed ? 1 : 3); i++)
+		if (rect_has(title_button(w, i), x, y))
+			return HIT_CLOSE + i;
+	if (sizes) {
+		int c = 14;
+		bool edge = x < 2 || y < 2 || x >= at.w - 2 || y >= at.h - 2;
+
+		if (x < 2 || (edge && x < c))
+			hit |= HIT_LEFT;
+		else if (x >= at.w - 2 || (edge && x >= at.w - c))
+			hit |= HIT_RIGHT;
+		if (y < 2 || (edge && y < c))
+			hit |= HIT_TOP;
+		else if (y >= at.h - 2 || (edge && y >= at.h - c))
+			hit |= HIT_BOTTOM;
+		if (hit != HIT_NONE)
+			return hit;
+	}
+	return y < TITLE ? HIT_TITLE : HIT_INSIDE;
+}
+
+static void
+send_mouse(struct window *w, enum mouse_what what, int button, float wheel)
+{
+	struct mouse m = { .what = what, .button = button, .wheel = wheel,
+	    .clicks = clicks, .held = held[0x110], .mods = mods };
+
+	m.x = (int)mouse_x - w->at.x - BORDER;
+	m.y = (int)mouse_y - w->at.y - TITLE;
+	if (w->app->mouse != NULL)
+		w->app->mouse(w, &m);
+}
+
+static void
+set_pointer(enum hit hit, struct window *w)
+{
+	enum pointer p = POINTER_ARROW;
+
+	if (hit > 0 && hit < HIT_TITLE) {
+		bool across = hit & (HIT_LEFT | HIT_RIGHT);
+		bool down = hit & (HIT_TOP | HIT_BOTTOM);
+
+		p = across && down ? (hit == (HIT_LEFT | HIT_TOP) ||
+		    hit == (HIT_RIGHT | HIT_BOTTOM) ? POINTER_FALLING :
+		    POINTER_RISING) : across ? POINTER_WIDTH : POINTER_HEIGHT;
+	} else if (hit == HIT_INSIDE && w->text)
+		p = POINTER_TEXT;
+	if (p != pointer) {
+		pointer = p;
+		damage(pointer_rect());
+	}
+}
+
+/* Find out what is under the pointer. */
+static void
+look_under(void)
+{
+	int x = (int)mouse_x, y = (int)mouse_y, i;
+	struct window *w = NULL;
+	enum hit hit = HIT_NONE;
+
+	if (drag != NULL)
+		return;
+	if (grab != NULL && !shell_open()) {
+		w = grab;	/* it keeps the mouse */
+		hit = HIT_INSIDE;
+	} else if (!shell_point(x, y))
+		for (i = nwindows - 1; i >= 0 && hit == HIT_NONE; i--)
+			if ((hit = hit_test(stack[i], x, y)) != HIT_NONE)
+				w = stack[i];
+	if (w != hover_window || hit != hover_hit) {
+		if (hover_window != NULL) {
+			if (hover_hit >= HIT_CLOSE)
+				hover_window->frame_dirty = true;
+			if (hover_hit == HIT_INSIDE && grab == NULL)
+				send_mouse(hover_window, MOUSE_LEAVE, 0, 0);
+		}
+		if (w != NULL && hit >= HIT_CLOSE)
+			w->frame_dirty = true;
+		hover_window = w;
+		hover_hit = hit;
+	}
+	if (grab == NULL)
+		set_pointer(hit, w);
+}
+
+static void
+snap_to(struct rect to)
+{
+	if (memcmp(&to, &snap, sizeof(to)) == 0)
+		return;
+	if (!rect_empty(snap))
+		damage(rect_or(snap, snap_motion.at));
+	if (!rect_empty(to))
+		motion_begin(&snap_motion, rect_empty(snap) ? drag->at :
+		    snap_motion.at, to, rect_empty(snap) ? 0 : 255, 255, 160);
+	snap = to;
+	damage(rect_or(snap, snap_motion.at));
+}
+
+static void
+drag_to(int x, int y)
+{
+	struct rect r = drag_from, area = work_area(), to = { 0 };
+	struct window *w = drag;
+
+	if (drag_hit == HIT_TITLE) {
+		int near = screen->h / 6;
+		bool left = x <= 0, right = x >= screen->w - 1;
+
+		if (!drag_moved && abs(x - down_x) + abs(y - down_y) < 5)
+			return;
+		drag_moved = true;
+		if (w->maximized) {
+			/* Pull it out, keeping the pointer on its title. */
+			drag_dx = drag_dx * w->restore.w / w->at.w;
+			drag_dy = drag_dy > TITLE ? drag_dy * w->restore.h /
+			    w->at.h : drag_dy;
+			w->maximized = false;
+			w->frame_dirty = true;
+			window_place(w, w->restore);
+		}
+		r = w->at;
+		r.x = x - drag_dx;
+		r.y = y - drag_dy;
+		if (r.y > area.y + area.h - TITLE)
+			r.y = area.y + area.h - TITLE;
+		if (r.y < area.y)
+			r.y = area.y;
+		window_place(w, r);
+		if (!w->fixed) {
+			if ((left || right) && y < near)
+				to = quarter(right, false);
+			else if ((left || right) && y > screen->h - near)
+				to = quarter(right, true);
+			else if (left || right)
+				to = half(right);
+			else if (y <= 0)
+				to = area;
+		}
+		snap_to(to);
+		return;
+	}
+	if (drag_hit & HIT_RIGHT)
+		r.w += x - down_x;
+	if (drag_hit & HIT_BOTTOM)
+		r.h += y - down_y;
+	if (drag_hit & HIT_LEFT) {
+		r.w -= x - down_x;
+		if (r.w < w->min_w + 2 * BORDER)
+			r.w = w->min_w + 2 * BORDER;
+		r.x = drag_from.x + drag_from.w - r.w;
+	}
+	if (drag_hit & HIT_TOP) {
+		r.h -= y - down_y;
+		if (r.h < w->min_h + TITLE + BORDER)
+			r.h = w->min_h + TITLE + BORDER;
+		r.y = drag_from.y + drag_from.h - r.h;
+	}
+	window_place(w, r);
+}
+
+void
+input_at(float x, float y)
+{
+	int ox = (int)mouse_x, oy = (int)mouse_y;
+
+	x = x < 0 ? 0 : x > screen->w - 1 ? screen->w - 1 : x;
+	y = y < 0 ? 0 : y > screen->h - 1 ? screen->h - 1 : y;
+	if ((int)x == ox && (int)y == oy) {
+		mouse_x = x;
+		mouse_y = y;
+		return;
+	}
+	damage(pointer_rect());
+	mouse_x = x;
+	mouse_y = y;
+	damage(pointer_rect());
+	if (drag != NULL) {
+		drag_to((int)x, (int)y);
+		return;
+	}
+	look_under();
+	if (shell_open())
+		return;
+	if (grab != NULL)
+		send_mouse(grab, MOUSE_MOVE, 0, 0);
+	else if (hover_window != NULL && hover_hit == HIT_INSIDE)
+		send_mouse(hover_window, MOUSE_MOVE, 0, 0);
+}
+
+void
+input_where(float *x, float *y)
+{
+	*x = mouse_x;
+	*y = mouse_y;
+}
+
+void
+input_move(float dx, float dy)
+{
+	/* Quick movements go further than slow ones. */
+	float speed = sqrtf(dx * dx + dy * dy);
+	float gain = speed < 4 ? 1 : speed > 24 ? 2 : 1 + (speed - 4) / 20;
+
+	gain *= powf(1.32f, settings.mouse_speed - 5);
+	input_at(mouse_x + dx * gain, mouse_y + dy * gain);
+}
+
+enum { DO_MAX, DO_MIN, DO_LEFT, DO_RIGHT, DO_ABOVE, DO_CLOSE };
+
+static void
+window_do(unsigned id, int cmd)
+{
+	struct window *w = window_find(id);
+
+	if (w == NULL)
+		return;
+	switch (cmd) {
+	case DO_MAX:
+		if (w->minimized)
+			window_show(w);
+		else
+			window_toggle_max(w);
+		break;
+	case DO_MIN:
+		window_minimize(w);
+		break;
+	case DO_LEFT:
+	case DO_RIGHT:
+		window_show(w);
+		window_half(w, cmd == DO_RIGHT);
+		break;
+	case DO_ABOVE:
+		w->above = !w->above;
+		to_top(w);
+		damage_window(w);
+		break;
+	case DO_CLOSE:
+		window_close(w);
+		break;
+	}
+}
+
+void
+window_menu(struct window *w)
+{
+	struct item items[] = {
+		{ .label = w->minimized || w->maximized ? "Restore" :
+		    "Maximize", .cmd = DO_MAX, .off = w->fixed &&
+		    !w->minimized },
+		{ .label = "Minimize", .hint = "Super+M", .cmd = DO_MIN,
+		    .off = w->minimized },
+		{ .label = "Left Half", .hint = "Super+Left", .cmd = DO_LEFT,
+		    .off = w->fixed },
+		{ .label = "Right Half", .hint = "Super+Right",
+		    .cmd = DO_RIGHT, .off = w->fixed },
+		{ .label = "Keep Above Others", .cmd = DO_ABOVE,
+		    .checked = w->above },
+		{ 0 },
+		{ .label = "Close", .hint = "Alt+F4", .cmd = DO_CLOSE },
+	};
+
+	popup_open(items, sizeof(items) / sizeof(*items), window_do, w->id);
+}
+
+static void
+press(int button)
+{
+	int x = (int)mouse_x, y = (int)mouse_y;
+	int64_t now = now_ms();
+	struct window *w;
+
+	clicks = button == click_button && now - click_at < 400 &&
+	    abs(x - click_x) < 5 && abs(y - click_y) < 5 ? clicks + 1 : 1;
+	click_at = now;
+	click_x = x;
+	click_y = y;
+	click_button = button;
+	if (shell_press(button))
+		return;
+	look_under();
+	w = hover_window;
+	if (w == NULL) {
+		if (button == 3)
+			desktop_menu();
+		return;
+	}
+	window_show(w);
+	/* Windows can be moved by any part of them with Super held. */
+	if (button == 1 && ((mods & MOD_SUPER) || hover_hit <= HIT_TITLE)) {
+		if (hover_hit == HIT_TITLE && clicks == 2) {
+			window_toggle_max(w);
+			clicks = 0;
+			look_under();
+			return;
+		}
+		super_alone = false;
+		drag = w;
+		drag_hit = (mods & MOD_SUPER) ? HIT_TITLE : hover_hit;
+		drag_from = w->at;
+		drag_dx = x - w->at.x;
+		drag_dy = y - w->at.y;
+		down_x = x;
+		down_y = y;
+		drag_moved = false;
+	} else if (button == 3 && hover_hit <= HIT_TITLE)
+		window_menu(w);
+	else if (button == 2 && hover_hit == HIT_TITLE)
+		window_minimize(w);
+	else if (hover_hit == HIT_INSIDE) {
+		if (grab != NULL && grab != w)
+			return;
+		grab = w;
+		send_mouse(w, MOUSE_DOWN, button, 0);
+	} else if (button == 1 && hover_hit >= HIT_CLOSE) {
+		down_x = x;	/* done when it's let go */
+		down_y = y;
+	}
+}
+
+static void
+release(int button)
+{
+	struct window *w = hover_window;
+	enum hit was = w != NULL && button == 1 ? hit_test(w, down_x, down_y) :
+	    HIT_NONE;
+
+	if (drag != NULL) {
+		if (button != 1)
+			return;
+		w = drag;
+		drag = NULL;
+		if (!rect_empty(snap)) {
+			struct rect to = snap;
+
+			damage(rect_or(snap, snap_motion.at));
+			snap = (struct rect){ 0 };
+			snap_motion.length = 0;
+			window_snap(w, to);
+		}
+		look_under();
+		return;
+	}
+	if (grab != NULL) {
+		w = grab;
+		/* It may open a menu, which then gets what comes next. */
+		if (!held[0x110] && !held[0x111] && !held[0x112])
+			grab = NULL;
+		send_mouse(w, MOUSE_UP, button, 0);
+		shell_release(button);
+		look_under();
+		return;
+	}
+	if (shell_release(button))
+		return;
+	if (w == NULL || hover_hit != was || hover_hit < HIT_CLOSE)
+		return;
+	down_x = down_y = -1;
+	if (hover_hit == HIT_CLOSE)
+		window_close(w);
+	else if (hover_hit == HIT_MAX)
+		window_toggle_max(w);
+	else if (hover_hit == HIT_MIN)
+		window_minimize(w);
+	look_under();
+}
+
+void
+input_button(int code, bool down)
+{
+	int button;
+
+	if (settings.left_handed && (code == 0x110 || code == 0x111))
+		code ^= 1;
+	button = code == 0x110 ? 1 : code == 0x111 ? 3 : code == 0x112 ? 2 : 0;
+	if (button == 0 || held[code] == down)
+		return;
+	held[code] = down;
+	super_alone = false;
+	if (down)
+		press(button);
+	else
+		release(button);
+}
+
+void
+input_wheel(float steps)
+{
+	look_under();
+	steps *= powf(1.32f, settings.scroll_speed - 5);
+	if (settings.natural)
+		steps = -steps;
+	if (!shell_wheel(steps) && hover_window != NULL &&
+	    hover_hit == HIT_INSIDE)
+		send_mouse(hover_window, MOUSE_WHEEL, 0, steps);
+}
+
+/* ---- The keyboard ---- */
+
+/* The desktop's own keys. */
+static bool
+shortcut(const struct key *k)
+{
+	struct window *w = focused;
+
+	if ((mods & MOD_ALT) && k->plain == '\t') {
+		switcher_step(mods & MOD_SHIFT);
+		return true;
+	}
+	if ((mods & MOD_ALT) && k->ch == K_F1 + 3) {
+		if (w != NULL)
+			window_close(w);
+		return true;
+	}
+	if (k->ch == K_PRINT) {
+		screenshot();
+		return true;
+	}
+	/* For when this runs in a window, and Super never gets here. */
+	if ((mods & MOD_CTRL) && (mods & MOD_ALT) && k->plain == 't') {
+		terminal_open(NULL, NULL);
+		return true;
+	}
+	if ((mods & MOD_CTRL) && k->ch == 27) {
+		menu_toggle();
+		return true;
+	}
+	if (!(mods & MOD_SUPER))
+		return false;
+	shell_close();
+	switch (k->plain) {
+	case 't': case '\r':
+		terminal_open(NULL, NULL);
+		break;
+	case 'e': case 'f':
+		files_open(NULL);
+		break;
+	case 'i':
+		settings_open(-1);
+		break;
+	case 'd':
+		show_desktop();
+		break;
+	case 'q': case 'w':
+		if (w != NULL)
+			window_close(w);
+		break;
+	case 'm':
+		if (w != NULL)
+			window_minimize(w);
+		break;
+	case K_UP:
+		if (w != NULL)
+			window_snap(w, work_area());
+		break;
+	case K_DOWN:
+		if (w != NULL && w->maximized)
+			window_snap(w, (struct rect){ 0 });
+		else if (w != NULL)
+			window_minimize(w);
+		break;
+	case K_LEFT: case K_RIGHT:
+		if (w != NULL)
+			window_half(w, k->plain == K_RIGHT);
+		break;
+	}
+	return true;
+}
+
+static void
+type_key(int code)
+{
+	struct key k = key_from_code(code, mods, caps);
+
+	if (k.ch == 0 || k.ch == K_SUPER || shortcut(&k) || shell_key(&k))
+		return;
+	if (focused != NULL && !focused->dying && focused->app->key != NULL)
+		focused->app->key(focused, &k);
+}
+
+void
+input_key(int code, bool down)
+{
+	unsigned mod = key_modifier(code);
+	int i;
+
+	if (code <= 0 || code >= 256 || held[code] == down)
+		return;
+	held[code] = down;
+	if (mod != 0) {
+		unsigned was = mods;
+
+		mods = 0;
+		for (i = 1; i < 256; i++)
+			if (held[i])
+				mods |= key_modifier(i);
+		if (!(mods & MOD_ALT))
+			switcher_done();
+		if (mod == MOD_SUPER && !down && super_alone)
+			menu_toggle();
+		super_alone = mod == MOD_SUPER && down && was == 0;
+		return;
+	}
+	if (!down) {
+		if (repeat_code == code)
+			repeat_code = 0;
+		return;
+	}
+	super_alone = false;
+	if (code == 58) {
+		caps = !caps;
+		return;
+	}
+	repeat_code = code;
+	repeat_at = now_ms() + settings.repeat_delay;
+	type_key(code);
+}
+
+void
+input_lost(void)
+{
+	int i;
+
+	for (i = 0x110; i <= 0x112; i++)
+		input_button(i, false);
+	super_alone = false;
+	for (i = 1; i < 256; i++)
+		input_key(i, false);
+}
+
+/* ---- Everything else ---- */
+
+void
+clipboard_set(char *str)
+{
+	if (str == NULL)
+		return;
+	free(clipboard);
+	clipboard = str;
+}
+
+const char *
+clipboard_get(void)
+{
+	return clipboard != NULL ? clipboard : "";
+}
+
+void
+screenshot(void)
+{
+	char folder[PATH_MAX], path[PATH_MAX], name[64];
+	time_t now = time(NULL);
+	struct tm tm;
+	bool ok;
+
+	pictures_folder(folder, sizeof(folder));
+	if (localtime_r(&now, &tm) == NULL || strftime(name, sizeof(name),
+	    "Screen %Y-%m-%d %H.%M.%S.png", &tm) == 0 ||
+	    !free_name(path, sizeof(path), folder, name))
+		return;
+	no_pointer = true;
+	compose((struct rect){ 0, 0, screen->w, screen->h });
+	no_pointer = false;
+	ok = png_save(path, screen);
+	output_redraw();
+	if (ok)
+		toast("Saved as %s", base_name(path));
+	else
+		toast("The picture can't be saved in %s", folder);
+}
+
+/* Put the windows where they fit after the screen or the bar changed. */
+static void
+windows_fit(void)
+{
+	struct rect area = work_area();
+	int i;
+
+	for (i = 0; i < nwindows; i++) {
+		struct window *win = stack[i];
+		struct rect r = win->at;
+
+		if (win->maximized) {
+			bool right = r.x > 0, low = r.y > area.y + 60;
+
+			if (win->whole)
+				window_place(win, area);
+			else if (r.h < area.h * 3 / 4)
+				window_place(win, quarter(right, low));
+			else
+				window_place(win, half(right));
+			continue;
+		}
+		if (r.x > area.w - 60)
+			r.x = area.w - 60;
+		if (r.y > area.y + area.h - TITLE)
+			r.y = area.y + area.h - TITLE;
+		if (r.y < area.y)
+			r.y = area.y;
+		window_place(win, r);
+	}
+}
+
+void
+output_resized(int w, int h)
+{
+	if (screen != NULL && screen->w == w && screen->h == h)
+		return;
+	surface_free(screen);
+	screen = surface_new(w, h);
+	if (screen == NULL)
+		die("no memory for a screen of %dx%d", w, h);
+	ndamaged = 0;
+	wall_fit(w, h);
+	shell_resized();
+	windows_fit();
+	if (mouse_x > w - 1)
+		mouse_x = w - 1;
+	if (mouse_y > h - 1)
+		mouse_y = h - 1;
+	wall_change();
+	output_redraw();
+}
+
+/* Something was changed in the settings. */
+void
+desk_settings(void)
+{
+	struct settings *a = &applied, *b = &settings;
+	bool wall_colored = b->wallpaper == WALL_WAVES ||
+	    b->wallpaper == WALL_SOFT;
+	int i;
+
+	theme_update();
+	if (a->wallpaper != b->wallpaper || a->fit != b->fit ||
+	    a->wall_color != b->wall_color ||
+	    (wall_colored && a->accent != b->accent) ||
+	    (b->wallpaper == WALL_PICTURE &&
+	    strcmp(a->picture, b->picture) != 0))
+		wall_change();
+	if (a->bar_top != b->bar_top || a->bar_size != b->bar_size) {
+		shell_resized();
+		windows_fit();
+	}
+	if (a->term_size != b->term_size)
+		for (i = 0; i < nwindows; i++)
+			if (stack[i]->app->resized != NULL)
+				stack[i]->app->resized(stack[i]);
+	applied = settings;
+	bar_wallpaper();
+	windows_redraw();
+	output_redraw();
+	save_at = now_ms() + 400;
+}
+
+bool
+desk_may_end(void)
+{
+	int i;
+
+	for (i = nwindows - 1; i >= 0; i--)
+		if (!stack[i]->dying && stack[i]->app->closing != NULL &&
+		    !stack[i]->app->closing(stack[i])) {
+			window_show(stack[i]);
+			return false;
+		}
+	return true;
+}
+
+void
+desk_quit(void)
+{
+	if (desk_may_end())
+		quitting = true;
+}
+
+void
+desk_end(void)
+{
+	quitting = true;
+}
+
+static int
+sooner(int wait, int64_t at, int64_t now)
+{
+	int64_t left = at - now;
+
+	return left < 0 ? 0 : left < wait ? (int)left : wait;
+}
+
+void
+desk_run(void)
+{
+	struct pollfd fds[MAXWINDOWS + 65];
+	struct window *of[MAXWINDOWS + 65];
+	int i;
+
+	applied = settings;
+	for (i = 0; i < POINTER_COUNT; i++)
+		pointers[i] = pointer_new(i);
+	shell_start();
+	output_resized(output.w, output.h);
+	input_at(output.w / 2.0f, output.h / 2.0f);
+
+	while (!quitting) {
+		int nout, n, wait = 1000, t, wall_at = -1;
+		int interval = output.interval > 0 ? output.interval : 16;
+		int64_t now;
+
+		for (i = nwindows - 1; i >= 0; i--)
+			if (i < nwindows && stack[i]->dying)
+				window_reap(stack[i]);
+		if (moved_under) {
+			moved_under = false;
+			look_under();
+		}
+		now = now_ms();
+		for (i = 0; i < nwindows; i++) {
+			struct window *w = tasks[i];
+
+			if (w->tick_at == 0 || w->tick_at > now || w->dying)
+				continue;
+			w->tick_at = 0;
+			if (w->app->tick != NULL)
+				w->app->tick(w);
+		}
+		if (repeat_code != 0 && now >= repeat_at) {
+			repeat_at = now + 1000 / settings.repeat_rate;
+			type_key(repeat_code);
+		}
+		if (save_at != 0 && now >= save_at) {
+			save_at = 0;
+			settings_save();
+		}
+		wait = sooner(wait, now + shell_timeout(now), now);
+		if (render_needed() && output.ready()) {
+			if (now >= next_frame) {
+				render(now);
+				/* Keep to the beat when it's a bit late. */
+				next_frame += interval;
+				if (next_frame <= now)
+					next_frame = now + interval;
+				if (render_needed())
+					wait = sooner(wait, next_frame,
+					    now_ms());
+			} else
+				wait = sooner(wait, next_frame, now);
+		}
+		now = now_ms();
+		if (repeat_code != 0)
+			wait = sooner(wait, repeat_at, now);
+		if (save_at != 0)
+			wait = sooner(wait, save_at, now);
+		t = output.timeout != NULL ? output.timeout() : -1;
+		if (t >= 0 && t < wait)
+			wait = t;
+		for (i = 0; i < nwindows; i++) {
+			if (stack[i]->dying)
+				wait = 0;
+			if (stack[i]->tick_at != 0)
+				wait = sooner(wait, stack[i]->tick_at, now);
+		}
+
+		nout = n = output.fds(fds, 64);
+		if (wall_fd >= 0) {
+			wall_at = n;
+			fds[n++] = (struct pollfd){ wall_fd, POLLIN, 0 };
+		}
+		for (i = 0; i < nwindows; i++) {
+			int fd = tasks[i]->app->fd != NULL ?
+			    tasks[i]->app->fd(tasks[i]) : -1;
+
+			if (fd >= 0) {
+				of[n] = tasks[i];
+				fds[n++] = (struct pollfd){ fd, POLLIN, 0 };
+			}
+		}
+		if (poll(fds, n, wait) < 0) {
+			if (errno != EINTR)
+				die("poll: %s", strerror(errno));
+			for (i = 0; i < n; i++)
+				fds[i].revents = 0;
+		}
+		output.dispatch(fds, nout);
+		for (i = nout; i < n; i++)
+			if (fds[i].revents == 0)
+				continue;
+			else if (i == wall_at)
+				wall_arrived();
+			else if (!of[i]->dying)
+				of[i]->app->readable(of[i]);
+	}
+	if (save_at != 0)
+		settings_save();
+	while (nwindows > 0)
+		window_reap(stack[nwindows - 1]);
+}

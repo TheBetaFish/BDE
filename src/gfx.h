@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: 0BSD */
+/* Drawing on the CPU. Pixels are premultiplied 0xAARRGGBB; colors that are
+ * passed in are plain 0xAARRGGBB. */
+#ifndef GFX_H
+#define GFX_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct rect {
+	int x, y, w, h;
+};
+
+struct surface {
+	int w, h;
+	int stride;		/* in pixels */
+	uint32_t *px;
+	struct rect clip;
+	bool owned;
+};
+
+struct surface *surface_new(int w, int h);
+struct surface surface_view(struct surface *s, struct rect r);
+void surface_free(struct surface *s);
+void surface_clear(struct surface *s, uint32_t color);
+
+bool rect_empty(struct rect r);
+struct rect rect_and(struct rect a, struct rect b);
+struct rect rect_or(struct rect a, struct rect b);
+bool rect_has(struct rect r, int x, int y);
+bool rect_contains(struct rect outer, struct rect inner);
+
+/* Blend a color, scaled by coverage 0..255, into one pixel. */
+uint32_t premultiply(uint32_t color);
+uint32_t mix(uint32_t a, uint32_t b, int t, int of);
+void blend_pixel(uint32_t *dst, uint32_t color, unsigned coverage);
+
+void fill(struct surface *s, struct rect r, uint32_t color);
+void gradient(struct surface *s, struct rect r, uint32_t top, uint32_t bottom);
+/* A rounded rectangle, with its own radius for the top and bottom corners. */
+void round_fill(struct surface *s, struct rect r, float top_radius,
+    float bottom_radius, uint32_t top, uint32_t bottom);
+void round_line(struct surface *s, struct rect r, float top_radius,
+    float bottom_radius, float width, uint32_t color);
+void line(struct surface *s, float x0, float y0, float x1, float y1,
+    float width, uint32_t color);
+/* Make everything outside the rounded rectangle transparent. */
+void round_cut(struct surface *s, struct rect r, float top_radius,
+    float bottom_radius);
+struct point2 {
+	float x, y;
+};
+void polygon(struct surface *s, const struct point2 *p, int n, uint32_t color);
+/* The soft shadow of a rectangle, leaving out what "hole" covers. */
+void shadow(struct surface *s, struct rect r, float blur, uint32_t color,
+    struct rect hole);
+/* Brushed steel: a gradient with fine horizontal streaks. */
+void steel(struct surface *s, struct rect r, uint32_t top, uint32_t bottom,
+    int streaks);
+/* A small glass ball, like the logo's. */
+void glass_ball(struct surface *s, float cx, float cy, float radius,
+    uint32_t dark, uint32_t light);
+
+void blit(struct surface *dst, struct surface *src, struct rect from, int x,
+    int y);
+void blit_opaque(struct surface *dst, struct surface *src, struct rect from,
+    int x, int y);
+/* The same as blit, but fainter: alpha is 0 to 255. */
+void blit_alpha(struct surface *dst, struct surface *src, int x, int y,
+    int alpha);
+/* Stretched to fill a rectangle. */
+void blit_stretched(struct surface *dst, struct surface *src, struct rect to,
+    int alpha);
+/* Mix two surfaces of the same size as dst: t of 0 is a, 256 is b. */
+void blit_between(struct surface *dst, struct surface *a, struct surface *b,
+    struct rect r, int t);
+void blur(struct surface *s, int radius);
+struct surface *surface_scaled(struct surface *src, int w, int h);
+
+struct surface *png_load(const char *path);
+bool png_save(const char *path, const struct surface *s);
+struct surface *jpeg_load(const char *path);
+struct surface *jpeg_decode(const uint8_t *data, unsigned long size);
+/* Whichever of them it is. */
+struct surface *picture_load(const char *path);
+struct surface *png_decode(const uint8_t *data, unsigned long size);
+
+/* Text. Sizes are in pixels; y is the baseline. */
+enum { TEXT_PLAIN = 0, TEXT_BOLD = 1, TEXT_MONO = 2 };
+int text_width(const char *utf8, int size, int style);
+int text(struct surface *s, int x, int y, const char *utf8, int size, int style,
+    uint32_t color);
+/* The same, but cut off with dots where it doesn't fit. */
+int text_fit(struct surface *s, int x, int y, int width, const char *utf8,
+    int size, int style, uint32_t color);
+void text_glyph(struct surface *s, int x, int y, uint32_t ch, int size,
+    int style, uint32_t color);
+void text_cell(int size, int *w, int *h, int *ascent);
+uint32_t utf8_next(const char **s);
+
+#endif

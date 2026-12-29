@@ -1,0 +1,518 @@
+/* SPDX-License-Identifier: 0BSD */
+/* The Settings window. Everything it changes can be seen at once. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "look.h"
+#include "wall.h"
+
+enum { SIDE = 176, THUMB_W = 158, THUMB_H = 99, PAGES = 6 };
+
+static const struct {
+	const char *name;
+	enum icon icon;
+} pages[PAGES] = {
+	{ "Background", ICON_PICTURE }, { "Look", ICON_BRUSH },
+	{ "Windows", ICON_COPY }, { "Bar and Clock", ICON_SETTINGS },
+	{ "Mouse and Keys", ICON_INFO }, { "Terminal", ICON_TERMINAL },
+};
+
+struct config {
+	int page, tall;
+	struct ui ui;
+	struct scroll scroll;
+	struct surface *thumbs[WALL_COUNT];
+	struct settings drawn;		/* what the thumbnails look like */
+	struct field try;
+};
+
+static unsigned config_id;
+
+static struct rect
+page_track(struct window *w)
+{
+	return (struct rect){ w->w - 12, 4, 10, w->h - 8 };
+}
+
+/* ---- The pages ---- */
+
+static void
+thumbs_update(struct config *c)
+{
+	bool color = c->drawn.accent != settings.accent;
+	bool plain = c->drawn.wall_color != settings.wall_color;
+	bool other = strcmp(c->drawn.picture, settings.picture) != 0 ||
+	    c->drawn.fit != settings.fit || plain;
+	int i;
+
+	for (i = 0; i < WALL_COUNT; i++) {
+		struct settings with = settings;
+
+		if (c->thumbs[i] != NULL && !((i == WALL_WAVES ||
+		    i == WALL_SOFT) && color) && !(i == WALL_COLOR && plain) &&
+		    !(i == WALL_PICTURE && other))
+			continue;
+		if (i == WALL_PICTURE && settings.picture[0] == '\0')
+			continue;
+		with.wallpaper = i;
+		surface_free(c->thumbs[i]);
+		if (i == WALL_PICTURE) {
+			/* As it looks on the screen, but small. */
+			struct surface *big = wall_draw(&with, output.w / 2,
+			    output.h / 2);
+
+			c->thumbs[i] = big != NULL ? surface_scaled(big,
+			    THUMB_W, THUMB_H) : NULL;
+			surface_free(big);
+		} else
+			c->thumbs[i] = wall_draw(&with, THUMB_W, THUMB_H);
+	}
+	c->drawn = settings;
+}
+
+static void
+picked(const char *path)
+{
+	snprintf(settings.picture, sizeof(settings.picture), "%s", path);
+	settings.wallpaper = WALL_PICTURE;
+	desk_settings();
+}
+
+static void
+choose_picture(void)
+{
+	char folder[PATH_MAX], *slash;
+
+	snprintf(folder, sizeof(folder), "%s", settings.picture);
+	slash = strrchr(folder, '/');
+	if (slash == NULL || slash == folder)
+		pictures_folder(folder, sizeof(folder));
+	else
+		*slash = '\0';
+	files_pick(folder, "Choose a Picture", picked);
+}
+
+static bool
+page_background(struct ui *u, struct config *c)
+{
+	static const char *const fits[] = { "Fill", "Whole", "Center", "Tile" };
+	bool changed = false;
+	int i, top;
+
+	ui_heading(u, "Background");
+	if (u->s != NULL)
+		thumbs_update(c);
+	top = u->y + 4;
+	for (i = 0; i < WALL_COUNT; i++) {
+		struct rect r = { u->x + i % 3 * (THUMB_W + 14), top + i / 3 *
+		    (THUMB_H + 36), THUMB_W, THUMB_H };
+		int state = ui_touch(u, r);
+
+		if (state & UI_CLICK) {
+			if (i == WALL_PICTURE && (settings.picture[0] == '\0' ||
+			    settings.wallpaper == WALL_PICTURE))
+				choose_picture();
+			else {
+				settings.wallpaper = i;
+				changed = true;
+			}
+		}
+		if (u->s == NULL)
+			continue;
+		if (c->thumbs[i] != NULL)
+			blit(u->s, c->thumbs[i], (struct rect){ 0, 0, THUMB_W,
+			    THUMB_H }, r.x, r.y);
+		else {
+			const char *say = settings.picture[0] == '\0' ?
+			    "Choose\xe2\x80\xa6" : "Can't be read";
+
+			fill(u->s, r, theme.paper_other);
+			icon_draw(u->s, ICON_PICTURE, r.x + THUMB_W / 2 - 18,
+			    r.y + 20, 36);
+			text(u->s, r.x + (THUMB_W - text_width(say, 13, 0)) /
+			    2, r.y + 78, say, 13, 0, theme.soft);
+		}
+		if (settings.wallpaper == i)
+			round_line(u->s, (struct rect){ r.x - 3, r.y - 3,
+			    r.w + 6, r.h + 6 }, 4, 4, 3, theme.accent);
+		else
+			round_line(u->s, r, 0, 0, 1, state & UI_HOT ?
+			    theme.accent : theme.line);
+		text(u->s, r.x + (THUMB_W - text_width(wall_names[i], 13,
+		    0)) / 2, r.y + THUMB_H + 18, wall_names[i], 13, settings.
+		    wallpaper == i ? TEXT_BOLD : 0, theme.ink);
+	}
+	u->y = top + (WALL_COUNT + 2) / 3 * (THUMB_H + 36) + 2;
+	if (ui_button(u, (struct rect){ u->x, u->y, 190, 30 },
+	    "Choose a Picture\xe2\x80\xa6", false))
+		choose_picture();
+	if (u->s != NULL && settings.picture[0] != '\0')
+		text_fit(u->s, u->x + 204, u->y + 20, u->width - 204,
+		    base_name(settings.picture), 14, 0, theme.soft);
+	u->y += 40;
+	if (settings.wallpaper == WALL_PICTURE)
+		changed |= ui_choice(u, "How it fits", fits, 4, &settings.fit);
+	if (settings.wallpaper == WALL_COLOR ||
+	    (settings.wallpaper == WALL_PICTURE && settings.fit != FIT_FILL &&
+	    settings.fit != FIT_TILE)) {
+		ui_label(u, "Color", 40);
+		for (i = 0; i < WALL_COLORS; i++) {
+			struct rect r = { u->x + u->width - (WALL_COLORS - i) *
+			    32, u->y + 6, 28, 28 };
+			int state = ui_touch(u, r);
+
+			if (state & UI_CLICK) {
+				settings.wall_color = i;
+				changed = true;
+			}
+			if (u->s == NULL)
+				continue;
+			round_fill(u->s, r, 6, 6, wall_colors[i],
+			    wall_colors[i]);
+			round_line(u->s, r, 6, 6, settings.wall_color == i ? 3 :
+			    1, settings.wall_color == i ? theme.accent :
+			    theme.line);
+		}
+		u->y += 40;
+	}
+	return changed;
+}
+
+static bool
+page_look(struct ui *u)
+{
+	static const char *const modes[] = { "Light", "Dark" };
+	static const char *const corners[] = { "Square", "Round", "Rounder" };
+	static const char *const speeds[] = { "Off", "Fast", "Normal", "Slow" };
+	bool changed = false;
+	int i;
+
+	ui_heading(u, "Look");
+	changed |= ui_choice(u, "Colors", modes, 2, &settings.dark);
+	ui_label(u, "Highlight color", 44);
+	for (i = 0; i < ACCENTS; i++) {
+		struct rect r = { u->x + u->width - (ACCENTS - i) * 38,
+		    u->y + 6, 34, 34 };
+		int state = ui_touch(u, r);
+
+		if (state & UI_CLICK) {
+			settings.accent = i;
+			changed = true;
+		}
+		if (u->s == NULL)
+			continue;
+		if (settings.accent == i)
+			round_line(u->s, r, 17, 17, 2.5f, theme.ink);
+		glass_ball(u->s, r.x + 17, r.y + 17, state & UI_HOT ? 13.5f :
+		    12, mix(accents[i], 0xff000000, 30, 100), mix(accents[i],
+		    0xffffffff, 35, 100));
+	}
+	u->y += 48;
+	changed |= ui_choice(u, "Corners", corners, 3, &settings.corners);
+	changed |= ui_switch(u, "Shadows", &settings.shadows);
+	changed |= ui_choice(u, "Animations", speeds, 4, &settings.motion);
+	return changed;
+}
+
+static bool
+page_windows(struct ui *u)
+{
+	static const char *const sides[] = { "Right", "Left" };
+	static const char *const how[][2] = {
+		{ "Drag to the top", "All of the screen" },
+		{ "Drag to a side", "Half of the screen" },
+		{ "Drag to a corner", "A quarter of the screen" },
+		{ "Double-click the title", "Maximize, or back again" },
+		{ "Right-click the title", "More choices" },
+		{ "Super and drag", "Move it by any part of it" },
+		{ "Alt+Tab", "Go to another window" },
+		{ "Super+D", "Show the desktop" },
+		{ "Super+Q", "Close" },
+	};
+	bool changed;
+	size_t i;
+
+	ui_heading(u, "Windows");
+	changed = ui_choice(u, "Buttons in the title", sides, 2,
+	    &settings.buttons_left);
+	ui_heading(u, "Good to Know");
+	for (i = 0; i < sizeof(how) / sizeof(*how); i++) {
+		if (u->s != NULL) {
+			text(u->s, u->x, u->y + 19, how[i][0], 14, TEXT_BOLD,
+			    theme.ink);
+			text(u->s, u->x + 210, u->y + 19, how[i][1], 14, 0,
+			    theme.soft);
+		}
+		u->y += 28;
+	}
+	return changed;
+}
+
+static bool
+page_bar(struct ui *u)
+{
+	static const char *const places[] = { "Bottom", "Top" };
+	static const char *const sizes[] = { "Small", "Normal", "Large" };
+	static const char *const looks[] = { "Steel", "Glass", "Plain" };
+	static const char *const sides[] = { "Left", "Middle" };
+	static const char *const hours[] = { "12 hours", "24 hours" };
+	bool changed = false;
+	int i;
+
+	ui_heading(u, "Bar");
+	changed |= ui_choice(u, "Place", places, 2, &settings.bar_top);
+	changed |= ui_choice(u, "Size", sizes, 3, &settings.bar_size);
+	changed |= ui_choice(u, "Look", looks, 3, &settings.bar_look);
+	changed |= ui_choice(u, "Windows", sides, 2, &settings.bar_center);
+	changed |= ui_switch(u, "Names of the windows", &settings.bar_names);
+	ui_heading(u, "Clock");
+	changed |= ui_choice(u, "Time", hours, 2, &settings.clock_24);
+	changed |= ui_switch(u, "Seconds", &settings.clock_seconds);
+	changed |= ui_switch(u, "Date", &settings.clock_date);
+	ui_heading(u, "Kept in the Bar");
+	for (i = 0; i < nprograms; i++) {
+		int on = settings.pins >> i & 1;
+
+		if (ui_switch(u, programs[i].name, &on)) {
+			settings.pins ^= 1 << i;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+static bool
+page_input(struct ui *u, struct config *c)
+{
+	static const char *const hands[] = { "Right", "Left" };
+	bool changed = false;
+
+	ui_heading(u, "Mouse");
+	if (output.real)
+		changed |= ui_slider(u, "Pointer speed", 1, 9, 1, NULL,
+		    &settings.mouse_speed);
+	changed |= ui_slider(u, "Scrolling speed", 1, 9, 1, NULL,
+	    &settings.scroll_speed);
+	changed |= ui_switch(u, "Scroll the other way round",
+	    &settings.natural);
+	changed |= ui_choice(u, "Hand", hands, 2, &settings.left_handed);
+	ui_heading(u, "Keyboard");
+	changed |= ui_slider(u, "A held key repeats after", 150, 1000, 50,
+	    " ms", &settings.repeat_delay);
+	changed |= ui_slider(u, "Repeats each second", 5, 60, 5, NULL,
+	    &settings.repeat_rate);
+	if (u->s != NULL)
+		field_draw(u->s, (struct rect){ u->x, u->y + 6, u->width, 32 },
+		    &c->try, "Hold a key to try it here", true);
+	u->y += 46;
+	return changed;
+}
+
+static bool
+page_terminal(struct ui *u)
+{
+	static const char *const colors[] = { "Night", "Paper", "Green",
+	    "Warm", "Contrast" };
+	static const char *const cursors[] = { "Block", "Bar", "Line" };
+	bool changed = false;
+
+	ui_heading(u, "Terminal");
+	changed |= ui_slider(u, "Size of the letters", 10, 28, 1, NULL,
+	    &settings.term_size);
+	changed |= ui_choice(u, "Colors", colors, 5, &settings.term_colors);
+	changed |= ui_choice(u, "Cursor", cursors, 3, &settings.term_cursor);
+	return changed;
+}
+
+/* Lay out the page, and draw it or handle the mouse. */
+static void
+page_do(struct window *w, struct surface *s, const struct mouse *m)
+{
+	struct config *c = w->data;
+	struct ui *u = &c->ui;
+	int off = (int)c->scroll.at;
+	bool changed = false;
+
+	u->w = w;
+	ui_begin(u, s, m, SIDE + 24, 14 - off, w->w - SIDE - 24 - 28);
+	switch (c->page) {
+	case PAGE_BACKGROUND:
+		changed = page_background(u, c);
+		break;
+	case PAGE_LOOK:
+		changed = page_look(u);
+		break;
+	case PAGE_WINDOWS:
+		changed = page_windows(u);
+		break;
+	case PAGE_BAR:
+		changed = page_bar(u);
+		break;
+	case PAGE_INPUT:
+		changed = page_input(u, c);
+		break;
+	case PAGE_TERMINAL:
+		changed = page_terminal(u);
+		break;
+	}
+	c->tall = u->y + off + 16;
+	ui_end(u);
+	if (changed)
+		desk_settings();
+}
+
+/* ---- The window ---- */
+
+static struct rect
+page_row(int i)
+{
+	return (struct rect){ 8, 10 + i * 36, SIDE - 16, 34 };
+}
+
+static void
+config_paint(struct window *w, struct surface *s)
+{
+	struct config *c = w->data;
+	int i;
+
+	fill(s, (struct rect){ 0, 0, s->w, s->h }, theme.paper);
+	s->clip = (struct rect){ SIDE, 0, s->w - SIDE, s->h };
+	page_do(w, s, NULL);
+	scroll_size(&c->scroll, c->tall, w->h);
+	scroll_draw(s, &c->scroll, page_track(w));
+	s->clip = (struct rect){ 0, 0, s->w, s->h };
+	gradient(s, (struct rect){ 0, 0, SIDE, s->h }, theme.panel_top,
+	    theme.panel_bottom);
+	fill(s, (struct rect){ SIDE - 1, 0, 1, s->h }, theme.line);
+	for (i = 0; i < PAGES; i++) {
+		struct rect r = page_row(i);
+		bool on = i == c->page;
+
+		if (on) {
+			accent_fill(s, r, false);
+			round_fill(s, (struct rect){ r.x + 6, r.y + 5, 24,
+			    24 }, 4, 4, 0xd0ffffff, 0xd0ffffff);
+		}
+		icon_draw(s, pages[i].icon, r.x + 8, r.y + 7, 20);
+		text(s, r.x + 40, r.y + 22, pages[i].name, 14, 0, on ?
+		    0xffffffff : theme.ink);
+	}
+	button_draw(s, (struct rect){ 12, w->h - 42, SIDE - 24, 30 },
+	    "Start Over", false, false);
+}
+
+static void
+config_page(struct window *w, int page)
+{
+	struct config *c = w->data;
+
+	if (page < 0 || page >= PAGES || page == c->page)
+		return;
+	c->page = page;
+	c->scroll = (struct scroll){ 0 };
+	c->ui.hot = c->ui.active = 0;
+	window_dirty(w);
+}
+
+static void
+start_over(void)
+{
+	settings_reset();
+	desk_settings();
+}
+
+static void
+config_mouse(struct window *w, const struct mouse *m)
+{
+	struct config *c = w->data;
+	int i;
+
+	if (m->what == MOUSE_WHEEL) {
+		scroll_by(w, &c->scroll, -m->wheel * 80);
+		return;
+	}
+	if (scroll_mouse(w, &c->scroll, page_track(w), m))
+		return;
+	if (m->x < SIDE && c->ui.active == 0) {
+		if (m->what != MOUSE_DOWN || m->button != 1)
+			return;
+		for (i = 0; i < PAGES; i++)
+			if (rect_has(page_row(i), m->x, m->y))
+				config_page(w, i);
+		if (rect_has((struct rect){ 12, w->h - 42, SIDE - 24, 30 },
+		    m->x, m->y))
+			ask_open("Put all settings back to how they were at "
+			    "first?", "Start Over", start_over);
+		return;
+	}
+	page_do(w, NULL, m);
+}
+
+static void
+config_key(struct window *w, const struct key *k)
+{
+	struct config *c = w->data;
+
+	if (k->ch == 27)
+		window_close(w);
+	else if (k->ch == K_DOWN)
+		config_page(w, c->page + 1);
+	else if (k->ch == K_UP)
+		config_page(w, c->page - 1);
+	else if (c->page == PAGE_INPUT) {
+		field_key(&c->try, k);
+		window_dirty(w);
+	} else if (k->ch == K_PAGEDOWN)
+		scroll_by(w, &c->scroll, w->h * 0.8f);
+	else if (k->ch == K_PAGEUP)
+		scroll_by(w, &c->scroll, w->h * -0.8f);
+}
+
+static void
+config_tick(struct window *w)
+{
+	scroll_step(w, &((struct config *)w->data)->scroll);
+}
+
+static void
+config_closed(struct window *w)
+{
+	struct config *c = w->data;
+	int i;
+
+	for (i = 0; i < WALL_COUNT; i++)
+		surface_free(c->thumbs[i]);
+	free(c);
+}
+
+static const struct app config_app = {
+	.icon = ICON_SETTINGS, .paint = config_paint, .key = config_key,
+	.mouse = config_mouse, .tick = config_tick, .closed = config_closed,
+};
+
+/* There's only ever one of them. */
+void
+settings_open(int page)
+{
+	struct window *w = window_find(config_id);
+	struct config *c;
+
+	if (w != NULL) {
+		config_page(w, page);
+		window_show(w);
+		return;
+	}
+	c = calloc(1, sizeof(*c));
+	if (c == NULL)
+		return;
+	c->page = page < 0 ? 0 : page;
+	w = window_new(&config_app, c, "Settings", SIDE + 554, 560);
+	if (w == NULL) {
+		free(c);
+		return;
+	}
+	w->min_w = SIDE + 554;
+	w->min_h = 300;
+	config_id = w->id;
+}

@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: 0BSD */
+/* What can be changed, and the colors that follow from it. */
+#ifndef SETTINGS_H
+#define SETTINGS_H
+
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+enum { WALL_PLANET, WALL_SUNRISE, WALL_AURORA, WALL_HILLS, WALL_WAVES,
+	WALL_STEEL, WALL_SOFT, WALL_COLOR, WALL_PICTURE, WALL_COUNT };
+enum { FIT_FILL, FIT_WHOLE, FIT_CENTER, FIT_TILE };
+enum { BAR_STEEL, BAR_GLASS, BAR_PLAIN };
+enum { ACCENTS = 8, WALL_COLORS = 12 };
+
+struct settings {
+	int wallpaper, fit, wall_color;
+	int accent, dark, motion, corners, shadows, buttons_left;
+	int bar_top, bar_size, bar_look, bar_center, bar_names, pins;
+	int clock_24, clock_seconds, clock_date;
+	int mouse_speed, scroll_speed, natural, left_handed;
+	int repeat_delay, repeat_rate;
+	int term_size, term_colors, term_cursor;
+	int files_grid, files_hidden, files_sort, files_reverse;
+	char picture[PATH_MAX];
+};
+extern struct settings settings;
+
+struct theme {
+	bool dark;
+	uint32_t accent, accent_top, accent_bottom, accent_edge;
+	uint32_t paper, paper_other, ink, soft, line, hover, field;
+	uint32_t panel_top, panel_bottom;
+	uint32_t button_top, button_bottom, button_over, button_edge;
+	uint32_t title_top, title_bottom, title_ink, shine;
+	uint32_t dim_top, dim_bottom, dim_ink;
+	uint32_t frame, frame_dim;
+	uint32_t bar_top, bar_bottom;
+};
+extern struct theme theme;
+
+extern const uint32_t accents[ACCENTS];
+extern const char *const accent_names[ACCENTS];
+extern const uint32_t wall_colors[WALL_COLORS];
+
+void settings_load(void);
+void settings_save(void);
+void settings_reset(void);
+void theme_update(void);
+
+#endif

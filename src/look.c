@@ -1,0 +1,344 @@
+/* SPDX-License-Identifier: 0BSD */
+/* What the desktop looks like: icons, buttons and the mouse pointer. */
+#include <math.h>
+#include <stdlib.h>
+
+#include "look.h"
+
+void
+icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
+{
+	float u = size / 20.0f, w = 1.6f * u;
+	struct rect r;
+
+#define X(v) (x + (v) * u)
+#define Y(v) (y + (v) * u)
+#define R(a, b, c, d) (struct rect){ (int)roundf(X(a)), (int)roundf(Y(b)), \
+    (int)roundf((c) * u), (int)roundf((d) * u) }
+	switch (icon) {
+	case ICON_NONE:
+		break;
+	case ICON_TERMINAL:
+		r = R(1, 2, 18, 16);
+		round_fill(s, r, 3 * u, 3 * u, 0xff3a434e, 0xff12161c);
+		round_line(s, r, 3 * u, 3 * u, 1, 0x90000000);
+		line(s, X(5), Y(7), X(8.4f), Y(10), w, 0xffe8edf2);
+		line(s, X(8.4f), Y(10), X(5), Y(13), w, 0xffe8edf2);
+		line(s, X(10.5f), Y(13.4f), X(15), Y(13.4f), w, 0xff63b9f7);
+		break;
+	case ICON_FOLDER:
+		/* A light rim, for when it's on something blue itself. */
+		r = R(1.5f, 4, 17, 13);
+		round_fill(s, (struct rect){ r.x - 1, r.y - 1, r.w + 2, r.h +
+		    2 }, 2.4f * u, 2.4f * u, 0xb0ffffff, 0xb0ffffff);
+		r = R(1.5f, 3, 8, 6);
+		round_fill(s, r, 1.8f * u, 1, 0xff3f86d8, 0xff3f86d8);
+		r = R(1.5f, 5, 17, 12);
+		round_fill(s, r, 1.8f * u, 1.8f * u, 0xff7ec3f8, 0xff2a6cc8);
+		round_line(s, r, 1.8f * u, 1.8f * u, 1, 0x60103060);
+		break;
+	case ICON_FILE:
+	case ICON_PICTURE:
+		r = R(3.5f, 1.5f, 13, 17);
+		round_fill(s, r, 1.6f * u, 1.6f * u, 0xffffffff, 0xffe4e8ec);
+		round_line(s, r, 1.6f * u, 1.6f * u, 1, 0xff8b949d);
+		if (icon == ICON_FILE) {
+			line(s, X(6.5f), Y(6.5f), X(13.5f), Y(6.5f), u,
+			    0xff9aa3ac);
+			line(s, X(6.5f), Y(10), X(13.5f), Y(10), u,
+			    0xff9aa3ac);
+			line(s, X(6.5f), Y(13.5f), X(11), Y(13.5f), u,
+			    0xff9aa3ac);
+		} else {
+			struct point2 hill[] = { { X(5), Y(15.5f) },
+			    { X(9), Y(9) }, { X(11.5f), Y(12.5f) },
+			    { X(13), Y(11) }, { X(15), Y(15.5f) } };
+
+			polygon(s, hill, 5, 0xff2a6cc8);
+			glass_ball(s, X(12.6f), Y(6.4f), 1.9f * u, 0xffe09a20,
+			    0xffffd060);
+		}
+		break;
+	case ICON_INFO:
+		glass_ball(s, X(10), Y(10), 8.6f * u, 0xff1b3f9a, 0xff58b4f6);
+		line(s, X(10), Y(9.2f), X(10), Y(14), w * 1.2f, 0xffffffff);
+		line(s, X(10), Y(5.9f), X(10), Y(6), w * 1.3f, 0xffffffff);
+		break;
+	case ICON_POWER:
+	case ICON_RESTART: {
+		int i, from = icon == ICON_POWER ? 4 : 5, to = 32;
+		uint32_t c = icon == ICON_POWER ? 0xffc8392f : 0xff2a6cc8;
+
+		for (i = from; i < to - (icon == ICON_POWER ? 4 : 1); i++) {
+			float a = (float)M_PI * 2 * i / 32 - (float)M_PI / 2;
+			float b = (float)M_PI * 2 * (i + 1) / 32 -
+			    (float)M_PI / 2;
+
+			line(s, X(10 + 6.6f * cosf(a)), Y(10.6f + 6.6f *
+			    sinf(a)), X(10 + 6.6f * cosf(b)), Y(10.6f + 6.6f *
+			    sinf(b)), w * 1.2f, c);
+		}
+		if (icon == ICON_POWER)
+			line(s, X(10), Y(2.6f), X(10), Y(9), w * 1.2f, c);
+		else {
+			struct point2 head[] = { { X(9), Y(0.4f) },
+			    { X(14.6f), Y(4) }, { X(9), Y(7.6f) } };
+
+			polygon(s, head, 3, c);
+		}
+		break;
+	}
+	case ICON_QUIT:
+		r = R(2.5f, 2.5f, 10, 15);
+		round_line(s, r, 2 * u, 2 * u, w, theme.soft);
+		line(s, X(8), Y(10), X(17.5f), Y(10), w * 1.2f, 0xff2a6cc8);
+		line(s, X(14), Y(6.6f), X(17.5f), Y(10), w * 1.2f, 0xff2a6cc8);
+		line(s, X(14), Y(13.4f), X(17.5f), Y(10), w * 1.2f, 0xff2a6cc8);
+		break;
+	case ICON_SETTINGS: {
+		struct point2 p[32];
+		int i;
+
+		for (i = 0; i < 32; i++) {
+			float a = (float)M_PI * 2 * (i + 0.5f) / 32;
+			float d = i % 4 < 2 ? 9.2f : 6.9f;
+
+			p[i] = (struct point2){ X(10 + d * cosf(a)),
+			    Y(10 + d * sinf(a)) };
+		}
+		polygon(s, p, 32, 0xff6a7580);
+		glass_ball(s, X(10), Y(10), 6.2f * u, 0xff56606a, 0xffb4bec7);
+		glass_ball(s, X(10), Y(10), 2.9f * u, 0xff1b3f9a, 0xff58b4f6);
+		break;
+	}
+	case ICON_EDITOR:
+		r = R(2.5f, 1.5f, 13, 17);
+		round_fill(s, r, 1.6f * u, 1.6f * u, 0xffffffff, 0xffe4e8ec);
+		round_line(s, r, 1.6f * u, 1.6f * u, 1, 0xff8b949d);
+		line(s, X(5.5f), Y(6), X(12.5f), Y(6), u, 0xff9aa3ac);
+		line(s, X(5.5f), Y(9), X(11), Y(9), u, 0xff9aa3ac);
+		line(s, X(5.5f), Y(12), X(8), Y(12), u, 0xff9aa3ac);
+		line(s, X(17.6f), Y(5.6f), X(10.4f), Y(14.2f), 3.4f * u,
+		    0xffb86a10);
+		line(s, X(17.6f), Y(5.6f), X(10.4f), Y(14.2f), 2 * u,
+		    0xfff7b83c);
+		line(s, X(10.2f), Y(14.4f), X(9.4f), Y(15.6f), 1.4f * u,
+		    0xff3a3026);
+		break;
+	case ICON_CALCULATOR: {
+		int i;
+
+		r = R(3, 1.5f, 14, 17);
+		round_fill(s, r, 2.4f * u, 2.4f * u, 0xff5d6872, 0xff2c343c);
+		round_line(s, r, 2.4f * u, 2.4f * u, 1, 0x90000000);
+		r = R(5, 3.6f, 10, 4);
+		round_fill(s, r, u, u, 0xffc6ecd2, 0xff9ad4ae);
+		for (i = 0; i < 9; i++)
+			line(s, X(6.3f + i % 3 * 3.7f), Y(10.2f + i / 3 * 2.8f),
+			    X(6.5f + i % 3 * 3.7f), Y(10.2f + i / 3 * 2.8f),
+			    2 * u, i % 3 == 2 ? 0xfff0932c : 0xffe4e9ee);
+		break;
+	}
+	case ICON_MONITOR:
+		r = R(1.2f, 2.5f, 17.6f, 15);
+		round_fill(s, r, 2.6f * u, 2.6f * u, 0xff1f3d2c, 0xff0c1a13);
+		round_line(s, r, 2.6f * u, 2.6f * u, 1, 0x90000000);
+		{
+			static const float at[7][2] = { { 3.4f, 11.5f },
+			    { 6.2f, 11.5f }, { 7.8f, 6.2f }, { 10.2f, 14.6f },
+			    { 12, 9.4f }, { 13.2f, 11.5f }, { 16.6f, 11.5f } };
+			int i;
+
+			for (i = 0; i < 6; i++)
+				line(s, X(at[i][0]), Y(at[i][1]),
+				    X(at[i + 1][0]), Y(at[i + 1][1]),
+				    1.5f * u, 0xff62e08a);
+		}
+		break;
+	case ICON_PAINT: {
+		static const uint32_t dabs[4] = { 0xffe0473c, 0xfff2b632,
+		    0xff46ad55, 0xff3f8be2 };
+		int i;
+
+		glass_ball(s, X(10), Y(10), 8.8f * u, 0xffb88a58, 0xfff0d8b2);
+		for (i = 0; i < 4; i++) {
+			float a = 3.0f + i * 1.05f;
+
+			line(s, X(10 + 5.2f * cosf(a)), Y(10 + 5.2f * sinf(a)),
+			    X(10.2f + 5.2f * cosf(a)), Y(10 + 5.2f * sinf(a)),
+			    3.6f * u, dabs[i]);
+		}
+		line(s, X(12.4f), Y(14), X(12.6f), Y(14), 3 * u, 0xff5b4226);
+		break;
+	}
+	case ICON_MINES: {
+		int i;
+
+		for (i = 0; i < 4; i++) {
+			float a = (float)M_PI * i / 4;
+			float dx = 8.6f * cosf(a), dy = 8.6f * sinf(a);
+
+			line(s, X(10 - dx), Y(10 - dy), X(10 + dx), Y(10 + dy),
+			    1.7f * u, theme.dark ? 0xffa9b4bf :
+			    0xff5a6672);
+		}
+		glass_ball(s, X(10), Y(10), 6 * u, theme.dark ? 0xff39434e :
+		    0xff161b21, theme.dark ? 0xffa9b4bf : 0xff7b8894);
+		break;
+	}
+	case ICON_BRUSH:
+		line(s, X(16.5f), Y(3.5f), X(9.5f), Y(10.5f), 2.6f * u,
+		    0xffb0713a);
+		line(s, X(8.6f), Y(11.4f), X(5), Y(15.5f), 4.4f * u,
+		    theme.accent);
+		line(s, X(5), Y(15.5f), X(3.2f), Y(17), 2 * u, theme.accent);
+		break;
+	case ICON_CUT:
+		line(s, X(5), Y(3), X(12.5f), Y(13), w, theme.soft);
+		line(s, X(15), Y(3), X(7.5f), Y(13), w, theme.soft);
+		r = R(3.4f, 12.4f, 5, 5);
+		round_line(s, r, 2.5f * u, 2.5f * u, w, theme.accent);
+		r = R(11.6f, 12.4f, 5, 5);
+		round_line(s, r, 2.5f * u, 2.5f * u, w, theme.accent);
+		break;
+	case ICON_COPY:
+	case ICON_PASTE:
+		r = R(3, 2.5f, 10, 12);
+		round_fill(s, r, 1.6f * u, 1.6f * u, icon == ICON_PASTE ?
+		    0xffc48a4a : theme.paper, icon == ICON_PASTE ? 0xffa06a30 :
+		    theme.paper);
+		round_line(s, r, 1.6f * u, 1.6f * u, 1.3f * u, theme.soft);
+		r = R(7, 6, 10, 12);
+		round_fill(s, r, 1.6f * u, 1.6f * u, theme.paper, theme.paper);
+		round_line(s, r, 1.6f * u, 1.6f * u, 1.3f * u, theme.accent);
+		break;
+	case ICON_TRASH:
+		r = R(4.5f, 6, 11, 12);
+		round_fill(s, r, u, 2.4f * u, 0xffaab4bd, 0xff6d7882);
+		line(s, X(3), Y(4.8f), X(17), Y(4.8f), 1.8f * u, 0xff7d8892);
+		line(s, X(8), Y(2.8f), X(12), Y(2.8f), 1.8f * u, 0xff7d8892);
+		line(s, X(8), Y(9), X(8), Y(15), u, 0xff4c5660);
+		line(s, X(12), Y(9), X(12), Y(15), u, 0xff4c5660);
+		break;
+	case ICON_CAMERA:
+		r = R(1.5f, 5, 17, 12);
+		round_fill(s, r, 2.6f * u, 2.6f * u, 0xff66717c, 0xff343d46);
+		r = R(6.5f, 3, 7, 4);
+		round_fill(s, r, 1.4f * u, 0, 0xff66717c, 0xff5c6771);
+		glass_ball(s, X(10), Y(11), 4.4f * u, 0xff1b3f9a, 0xff8fd0ff);
+		break;
+	case ICON_COUNT:
+		break;
+	}
+#undef X
+#undef Y
+#undef R
+}
+
+int
+corner(void)
+{
+	static const int sizes[] = { 0, 8, 13 };
+
+	return sizes[settings.corners];
+}
+
+/* The same for the small things inside a window. */
+static float
+small_corner(struct rect r, float most)
+{
+	float round = settings.corners == 0 ? 2 : settings.corners == 1 ?
+	    most : r.h / 2.0f;
+
+	return round > r.h / 2.0f ? r.h / 2.0f : round;
+}
+
+void
+accent_fill(struct surface *s, struct rect r, bool hover)
+{
+	float round = small_corner(r, 6);
+
+	round_fill(s, r, round, round, hover ? mix(theme.accent_top,
+	    0xffffffff, 14, 100) : theme.accent_top, hover ? theme.accent :
+	    theme.accent_bottom);
+}
+
+void
+button_draw(struct surface *s, struct rect r, const char *label, bool hover,
+    bool main)
+{
+	float round = small_corner(r, 7);
+	int w = text_width(label, 14, main ? TEXT_BOLD : TEXT_PLAIN);
+	int y = r.y + (r.h + 10) / 2;
+
+	if (main) {
+		accent_fill(s, r, hover);
+		fill(s, (struct rect){ r.x + (int)round, r.y + 1, r.w - 2 *
+		    (int)round, 1 }, 0x60ffffff);
+		round_line(s, r, round, round, 1, theme.accent_edge);
+		text(s, r.x + (r.w - w) / 2, y + 1, label, 14, TEXT_BOLD,
+		    0x50000000);
+		text(s, r.x + (r.w - w) / 2, y, label, 14, TEXT_BOLD,
+		    0xffffffff);
+	} else {
+		round_fill(s, r, round, round, theme.button_top, hover ?
+		    theme.button_over : theme.button_bottom);
+		if (theme.dark)
+			fill(s, (struct rect){ r.x + (int)round, r.y + 1,
+			    r.w - 2 * (int)round, 1 }, 0x28ffffff);
+		round_line(s, r, round, round, 1, theme.button_edge);
+		text(s, r.x + (r.w - w) / 2, y, label, 14, TEXT_PLAIN,
+		    theme.ink);
+	}
+}
+
+/* The pointers are drawn with their hot spot at 12, 12. */
+struct surface *
+pointer_new(enum pointer kind)
+{
+	static const struct point2 arrow[] = { { 12, 12 }, { 12, 28.5f },
+	    { 15.9f, 24.8f }, { 18.6f, 30.8f }, { 21.4f, 29.6f },
+	    { 18.8f, 23.7f }, { 24.2f, 23.7f } };
+	struct surface *s = surface_new(POINTER_SIZE, POINTER_SIZE);
+	int i, pass, n = sizeof(arrow) / sizeof(*arrow);
+
+	if (s == NULL)
+		return NULL;
+	if (kind == POINTER_ARROW) {
+		for (i = 0; i < n; i++)
+			line(s, arrow[i].x + 0.5f, arrow[i].y + 1.5f,
+			    arrow[(i + 1) % n].x + 0.5f,
+			    arrow[(i + 1) % n].y + 1.5f, 3.6f, 0x30000000);
+		for (i = 0; i < n; i++)
+			line(s, arrow[i].x, arrow[i].y, arrow[(i + 1) % n].x,
+			    arrow[(i + 1) % n].y, 2.4f, 0xffffffff);
+		polygon(s, arrow, n, 0xff15181c);
+		return s;
+	}
+	for (pass = 0; pass < 2; pass++) {
+		float wide = pass == 0 ? 4.4f : 1.9f;
+		uint32_t c = pass == 0 ? 0xffffffff : 0xff15181c;
+		float a = kind == POINTER_WIDTH ? 0 : kind == POINTER_HEIGHT ?
+		    90 : kind == POINTER_FALLING ? 45 : -45;
+		float dx = cosf(a * (float)M_PI / 180);
+		float dy = sinf(a * (float)M_PI / 180);
+
+		if (kind == POINTER_TEXT) {
+			line(s, 12, 5, 12, 19, wide, c);
+			line(s, 9, 4, 15, 4, wide, c);
+			line(s, 9, 20, 15, 20, wide, c);
+			continue;
+		}
+		line(s, 12 - 8 * dx, 12 - 8 * dy, 12 + 8 * dx, 12 + 8 * dy,
+		    wide, c);
+		for (i = -1; i <= 1; i += 2) {
+			float ex = 12 + 8.5f * i * dx, ey = 12 + 8.5f * i * dy;
+
+			line(s, ex, ey, ex - i * 4 * dx - 4 * dy,
+			    ey - i * 4 * dy + 4 * dx, wide, c);
+			line(s, ex, ey, ex - i * 4 * dx + 4 * dy,
+			    ey - i * 4 * dy - 4 * dx, wide, c);
+		}
+	}
+	return s;
+}

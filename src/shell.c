@@ -1,0 +1,1554 @@
+/* SPDX-License-Identifier: 0BSD */
+/* What's around the windows: the bar, the menu, the menus that open with the
+ * right button, the calendar, the window switcher and messages. */
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+#include "shell.h"
+#include "wall.h"
+
+/* ---- What can be started ---- */
+
+static void open_terminal(void) { terminal_open(NULL, NULL); }
+static void open_files(void) { files_open(NULL); }
+static void open_editor(void) { editor_open(NULL); }
+static void open_paint(void) { paint_open(NULL); }
+static void open_settings(void) { settings_open(-1); }
+
+/* The bar's settings count on this order, so new ones go at the end. */
+const struct program programs[] = {
+	{ "Terminal", ICON_TERMINAL, open_terminal, "shell console command" },
+	{ "Files", ICON_FOLDER, open_files, "folders documents pictures" },
+	{ "Text Editor", ICON_EDITOR, open_editor, "write notes notepad" },
+	{ "Paint", ICON_PAINT, open_paint, "draw picture brush" },
+	{ "Calculator", ICON_CALCULATOR, calculator_open, "math numbers" },
+	{ "System Monitor", ICON_MONITOR, monitor_open,
+	    "processes memory processor task manager" },
+	{ "Mines", ICON_MINES, mines_open, "game play minesweeper" },
+	{ "Settings", ICON_SETTINGS, open_settings, "options preferences" },
+	{ "About bryairBSD", ICON_INFO, about_open, "version computer" },
+};
+const int nprograms = sizeof(programs) / sizeof(*programs);
+
+static void set_background(void) { settings_open(PAGE_BACKGROUND); }
+static void set_look(void) { settings_open(PAGE_LOOK); }
+static void set_windows(void) { settings_open(PAGE_WINDOWS); }
+static void set_bar(void) { settings_open(PAGE_BAR); }
+static void set_input(void) { settings_open(PAGE_INPUT); }
+static void set_terminal(void) { settings_open(PAGE_TERMINAL); }
+
+static void
+power_off(void)
+{
+	if (desk_may_end())
+		run((char *const[]){ "/sbin/shutdown", "-p", "now", NULL });
+}
+
+static void
+restart(void)
+{
+	if (desk_may_end())
+		run((char *const[]){ "/sbin/shutdown", "-r", "now", NULL });
+}
+
+static void
+ask_power_off(void)
+{
+	ask_open("Shut down the computer?", "Shut Down", power_off);
+}
+
+static void
+ask_restart(void)
+{
+	ask_open("Restart the computer?", "Restart", restart);
+}
+
+/* These are found by typing. */
+static const struct program others[] = {
+	{ "Change Background", ICON_PICTURE, set_background,
+	    "wallpaper picture desktop settings" },
+	{ "Colors and Look", ICON_BRUSH, set_look,
+	    "theme dark light mode accent corners settings" },
+	{ "Window Settings", ICON_SETTINGS, set_windows,
+	    "animations shadows buttons" },
+	{ "Bar and Clock Settings", ICON_SETTINGS, set_bar,
+	    "taskbar panel time" },
+	{ "Mouse and Keyboard Settings", ICON_SETTINGS, set_input,
+	    "speed scroll repeat" },
+	{ "Terminal Settings", ICON_SETTINGS, set_terminal, "font colors" },
+	{ "Take a Screenshot", ICON_CAMERA, screenshot, "picture screen" },
+	{ "Quit the Desktop", ICON_QUIT, desk_quit, "exit log out leave" },
+	{ "Restart", ICON_RESTART, ask_restart, "reboot" },
+	{ "Shut Down", ICON_POWER, ask_power_off, "power off turn" },
+};
+enum { OTHERS = sizeof(others) / sizeof(*others), POWERS = 3 };
+
+/* ---- Things that open over the windows ---- */
+
+struct overlay {
+	bool open;		/* false while it fades away, too */
+	struct rect at;
+	struct surface *pic;
+	bool dirty;
+	struct motion motion;
+	void (*paint)(struct surface *);
+	int rise;		/* it comes from this much lower */
+};
+
+static void menu_paint(struct surface *);
+static void popup_paint(struct surface *);
+static void calendar_paint(struct surface *);
+static void switcher_paint(struct surface *);
+static void tip_paint(struct surface *);
+static void toast_paint(struct surface *);
+
+enum { MENU, CALENDAR, POPUP, SWITCHER, TIP, TOAST, OVERLAYS };
+static struct overlay overlays[OVERLAYS] = {
+	[MENU] = { .paint = menu_paint, .rise = 14 },
+	[CALENDAR] = { .paint = calendar_paint, .rise = 14 },
+	[POPUP] = { .paint = popup_paint, .rise = -5 },
+	[SWITCHER] = { .paint = switcher_paint },
+	[TIP] = { .paint = tip_paint },
+	[TOAST] = { .paint = toast_paint, .rise = 12 },
+};
+
+static bool
+showing(const struct overlay *o)
+{
+	return o->pic != NULL && (o->open || o->motion.length > 0);
+}
+
+static void
+overlay_show(int which, struct rect at)
+{
+	struct overlay *o = &overlays[which];
+	struct rect from = at;
+
+	if (showing(o))
+		damage(grown(o->motion.at, SHADOW));
+	if (o->pic == NULL || o->pic->w != at.w || o->pic->h != at.h) {
+		surface_free(o->pic);
+		o->pic = surface_new(at.w, at.h);
+		if (o->pic == NULL)
+			return;
+	}
+	from.y += settings.bar_top && o->rise > 0 ? -o->rise : o->rise;
+	if (o->open)
+		motion_begin(&o->motion, at, at, 255, 255, 0);
+	else
+		motion_begin(&o->motion, from, at, 0, 255, which == MENU ||
+		    which == CALENDAR ? 150 : 100);
+	if (o->motion.length == 0)
+		damage(grown(at, SHADOW));
+	o->at = at;
+	o->open = o->dirty = true;
+}
+
+static void
+overlay_hide(int which)
+{
+	struct overlay *o = &overlays[which];
+	struct rect to = o->at;
+
+	if (!o->open)
+		return;
+	o->open = false;
+	to.y += (settings.bar_top && o->rise > 0 ? -o->rise : o->rise) / 2;
+	motion_begin(&o->motion, o->motion.at, to, o->motion.alpha, 0, 90);
+	damage(grown(o->at, SHADOW));
+}
+
+static void
+overlay_dirty(int which)
+{
+	overlays[which].dirty = true;
+}
+
+static void
+panel(struct surface *s)
+{
+	struct rect r = { 0, 0, s->w, s->h };
+	int round = corner();
+
+	surface_clear(s, 0);
+	round_fill(s, r, round, round, theme.panel_top, theme.panel_bottom);
+	round_line(s, r, round, round, 1, theme.dark ? 0xff4c5661 :
+	    0xff59626b);
+}
+
+/* ---- The bar ---- */
+
+enum part { PART_NONE, PART_START, PART_PIN, PART_TASK, PART_CLOCK,
+	PART_REST };
+
+static struct slot {
+	enum part part;
+	int index;
+	struct rect r;
+} slots[MAXWINDOWS + 24];
+static int nslots;
+static struct surface *bar, *bar_back, *logo_small, *logo_menu;
+static bool bar_dirty = true;
+static struct slot over;		/* the pointer is there */
+static char clock_text[64];
+static int64_t tip_at;
+static int point_x, point_y;
+
+static int
+bar_size(void)
+{
+	static const int sizes[] = { 32, 40, 50 };
+
+	return sizes[settings.bar_size];
+}
+
+struct rect
+bar_rect(void)
+{
+	return (struct rect){ 0, settings.bar_top ? 0 : screen->h - bar_size(),
+	    screen->w, bar_size() };
+}
+
+struct rect
+work_area(void)
+{
+	return (struct rect){ 0, settings.bar_top ? bar_size() : 0, screen->w,
+	    screen->h - bar_size() };
+}
+
+void
+bar_changed(void)
+{
+	bar_dirty = true;
+}
+
+static int
+bar_font(void)
+{
+	return settings.bar_size == 2 ? 15 : 14;
+}
+
+/* Where everything on the bar goes; both for drawing and for the mouse. */
+static void
+bar_layout(void)
+{
+	int h = bar_size(), icon = h + 2, x = h + 18, n = 0, i, pins = 0;
+	int clock = text_width(clock_text, bar_font(), TEXT_BOLD) + 24;
+	int room, each, most = settings.bar_names ? 176 : icon;
+
+	slots[n++] = (struct slot){ PART_START, 0, { 0, 0, x, h } };
+	for (i = 0; i < nprograms; i++)
+		pins += settings.pins >> i & 1;
+	room = screen->w - x - clock - pins * icon - 16;
+	each = nwindows > 0 ? room / nwindows : most;
+	each = each > most ? most : each;
+	if (settings.bar_center) {
+		int all = pins * icon + nwindows * each + (pins > 0 &&
+		    nwindows > 0 ? 10 : 0);
+
+		i = (screen->w - all) / 2;
+		if (i > x && i + all < screen->w - clock)
+			x = i;
+	}
+	for (i = 0; i < nprograms; i++)
+		if (settings.pins >> i & 1) {
+			slots[n++] = (struct slot){ PART_PIN, i, { x + 1, 4,
+			    icon - 2, h - 8 } };
+			x += icon;
+		}
+	if (pins > 0)
+		x += 10;
+	for (i = 0; i < nwindows; i++, x += each)
+		slots[n++] = (struct slot){ PART_TASK, i, { x + 2, 4, each - 4,
+		    h - 8 } };
+	slots[n++] = (struct slot){ PART_CLOCK, 0, { screen->w - clock, 0,
+	    clock, h } };
+	nslots = n;
+}
+
+struct rect
+task_place(struct window *w)
+{
+	struct rect r = { screen->w / 2, 0, 60, bar_size() };
+	int i;
+
+	bar_layout();
+	for (i = 0; i < nslots; i++)
+		if (slots[i].part == PART_TASK && tasks[slots[i].index] == w)
+			r = slots[i].r;
+	r.y += bar_rect().y;
+	return r;
+}
+
+void
+bar_wallpaper(void)
+{
+	/* Glass shows what's behind it, but blurred. */
+	surface_free(bar_back);
+	bar_back = NULL;
+	if (settings.bar_look == BAR_GLASS && wallpaper != NULL) {
+		bar_back = surface_new(screen->w, bar_size());
+		if (bar_back != NULL) {
+			blit_opaque(bar_back, wallpaper, bar_rect(), 0, 0);
+			blur(bar_back, 14);
+		}
+	}
+	bar_changed();
+}
+
+void
+shell_resized(void)
+{
+	int h = bar_size() - 9;
+
+	surface_free(bar);
+	bar = surface_new(screen->w, bar_size());
+	surface_free(logo_small);
+	logo_small = surface_scaled(logo, h * 46 / 31, h);
+	if (bar == NULL || logo_small == NULL)
+		die("no memory for the bar");
+	shell_close();
+	bar_wallpaper();
+}
+
+void
+shell_start(void)
+{
+	logo_menu = surface_scaled(logo, 62, 42);
+	if (logo_menu == NULL)
+		die("no memory");
+}
+
+static void
+bar_paint(void)
+{
+	struct surface *s = bar;
+	int h = s->h, i, size = bar_font(), round = settings.corners == 0 ? 2 :
+	    settings.corners == 1 ? 7 : (h - 8) / 2;
+	bool glass = settings.bar_look == BAR_GLASS && bar_back != NULL;
+	uint32_t ink = glass ? 0xffffffff : theme.dark ? 0xffeef2f6 :
+	    0xff23272b;
+	struct rect all = { 0, 0, s->w, h };
+
+	bar_layout();
+	if (glass) {
+		blit_opaque(s, bar_back, all, 0, 0);
+		fill(s, all, theme.dark ? 0x90101620 : 0x58182230);
+		fill(s, (struct rect){ 0, settings.bar_top ? h - 1 : 0, s->w,
+		    1 }, 0x40ffffff);
+	} else if (settings.bar_look == BAR_PLAIN)
+		fill(s, all, theme.dark ? 0xff1d232a : 0xffe6eaee);
+	else {
+		steel(s, all, theme.bar_top, theme.bar_bottom, 6);
+		fill(s, (struct rect){ 0, settings.bar_top ? h - 1 : 0, s->w,
+		    1 }, theme.dark ? 0xff0b0e12 : 0xff4a525b);
+		fill(s, (struct rect){ 0, settings.bar_top ? 0 : 1, s->w, 1 },
+		    theme.dark ? 0x38ffffff : 0xe0ffffff);
+	}
+	for (i = 0; i < nslots; i++) {
+		struct slot *p = &slots[i];
+		struct rect r = p->r;
+		bool hot = over.part == p->part && over.index == p->index;
+		int icon = h >= 50 ? 26 : h >= 40 ? 20 : 17;
+		struct window *w;
+		bool on;
+
+		if (p->part == PART_START) {
+			struct rect in = { 4, 3, r.w - 8, h - 6 };
+
+			if (overlays[MENU].open)
+				round_fill(s, in, round, round, 0x60000000 |
+				    (theme.accent & 0xffffff), 0x60000000 |
+				    (theme.accent_top & 0xffffff));
+			else if (hot)
+				round_fill(s, in, round, round, 0x50ffffff,
+				    0x30ffffff);
+			blit(s, logo_small, (struct rect){ 0, 0, logo_small->w,
+			    logo_small->h }, (r.w - logo_small->w) / 2,
+			    (h + 1 - logo_small->h) / 2);
+		} else if (p->part == PART_PIN) {
+			if (hot)
+				round_fill(s, r, round, round, 0x70ffffff,
+				    0x40ffffff);
+			icon_draw(s, programs[p->index].icon, r.x + (r.w -
+			    icon) / 2, r.y + (r.h - icon) / 2, icon);
+		} else if (p->part == PART_CLOCK) {
+			int y = (h + 10) / 2;
+
+			if (hot || overlays[CALENDAR].open)
+				round_fill(s, (struct rect){ r.x + 3, 4,
+				    r.w - 7, h - 8 }, round, round,
+				    0x60ffffff, 0x38ffffff);
+			if (!glass && !theme.dark)
+				text(s, r.x + 12, y + 1, clock_text, size,
+				    TEXT_BOLD, 0x90ffffff);
+			text(s, r.x + 12, y, clock_text, size, TEXT_BOLD, ink);
+		} else if (p->part == PART_TASK) {
+			uint32_t color = ink;
+
+			w = tasks[p->index];
+			on = window_focused(w);
+			if (on) {
+				accent_fill(s, r, hot);
+				round_line(s, r, round, round, 1,
+				    theme.accent_edge);
+				color = 0xffffffff;
+			} else if (glass || settings.bar_look == BAR_PLAIN)
+				round_fill(s, r, round, round, glass ? (hot ?
+				    0x50ffffff : 0x28ffffff) : hot ?
+				    0x40808890 : 0x24808890, glass ? (hot ?
+				    0x40ffffff : 0x1cffffff) : hot ?
+				    0x40808890 : 0x24808890);
+			else {
+				round_fill(s, r, round, round, hot ? mix(
+				    theme.button_top, 0xffffffff, 15, 100) :
+				    theme.button_top, hot ? theme.button_over :
+				    theme.button_bottom);
+				round_line(s, r, round, round, 1,
+				    theme.button_edge);
+			}
+			if (w->minimized)
+				color = mix(ink, theme.dark || glass ?
+				    0xff606a74 : 0xffa0a8b0, 45, 100);
+			if (r.w < icon + 4)
+				continue;
+			if (!settings.bar_names || r.w < 60) {
+				icon_draw(s, w->app->icon, r.x + (r.w -
+				    icon) / 2, r.y + (r.h - icon) / 2, icon);
+				continue;
+			}
+			icon_draw(s, w->app->icon, r.x + 8, r.y + (r.h -
+			    icon) / 2, icon);
+			text_fit(s, r.x + icon + 15, r.y + (r.h + 10) / 2,
+			    r.w - icon - 23, w->title, size, 0, color);
+		}
+	}
+	bar_dirty = false;
+	damage(bar_rect());
+}
+
+static void
+clock_update(void)
+{
+	time_t now = time(NULL);
+	struct tm tm;
+	char str[sizeof(clock_text)], how[40];
+
+	snprintf(how, sizeof(how), "%s%s%s%s", settings.clock_date ?
+	    "%a %d %b  " : "", settings.clock_24 ? "%H:%M" : "%I:%M",
+	    settings.clock_seconds ? ":%S" : "", settings.clock_24 ? "" :
+	    " %p");
+	if (localtime_r(&now, &tm) == NULL ||
+	    strftime(str, sizeof(str), how, &tm) == 0)
+		return;
+	if (strcmp(str, clock_text) != 0) {
+		memcpy(clock_text, str, sizeof(str));
+		bar_changed();
+	}
+}
+
+static struct slot
+bar_find(int x, int y)
+{
+	struct rect r = bar_rect();
+	int i;
+
+	if (!rect_has(r, x, y))
+		return (struct slot){ 0 };
+	bar_layout();
+	for (i = 0; i < nslots; i++) {
+		/* The screen's edge is part of what's next to it. */
+		struct rect in = { slots[i].r.x, 0, slots[i].r.w, r.h };
+
+		if (rect_has(in, x, y - r.y))
+			return slots[i];
+	}
+	return (struct slot){ PART_REST, 0, { 0 } };
+}
+
+/* ---- Menus at the pointer ---- */
+
+enum { POPUP_ROW = 28, POPUP_GAP = 9, POPUP_MOST = 24 };
+
+static struct {
+	struct {
+		enum icon icon;
+		char label[64], hint[24];
+		int cmd;
+		bool line, off, checked;
+	} items[POPUP_MOST];
+	int n, hover, x, y;
+	bool moved, icons;
+	void (*chosen)(unsigned, int);
+	unsigned id;
+} popup;
+
+static struct rect
+popup_row(int i)
+{
+	int y = 6, k;
+
+	for (k = 0; k < i; k++)
+		y += popup.items[k].line ? POPUP_GAP : POPUP_ROW;
+	return (struct rect){ 5, y, overlays[POPUP].at.w - 10,
+	    popup.items[i].line ? POPUP_GAP : POPUP_ROW };
+}
+
+static void
+popup_paint(struct surface *s)
+{
+	int i, left = popup.icons ? 38 : 28;
+
+	panel(s);
+	for (i = 0; i < popup.n; i++) {
+		struct rect r = popup_row(i);
+		bool on = i == popup.hover;
+		uint32_t ink = popup.items[i].off ? mix(theme.soft,
+		    theme.panel_top, 45, 100) : on ? 0xffffffff : theme.ink;
+
+		if (popup.items[i].line) {
+			fill(s, (struct rect){ r.x + 8, r.y + 4, r.w - 16, 1 },
+			    theme.line);
+			continue;
+		}
+		if (on)
+			accent_fill(s, r, false);
+		if (popup.items[i].checked) {
+			line(s, r.x + 10, r.y + 14, r.x + 13.5f, r.y + 18, 2,
+			    ink);
+			line(s, r.x + 13.5f, r.y + 18, r.x + 20, r.y + 9, 2,
+			    ink);
+		} else if (popup.items[i].icon != ICON_NONE) {
+			if (on)
+				round_fill(s, (struct rect){ r.x + 6, r.y + 3,
+				    22, 22 }, 4, 4, 0xc0ffffff, 0xc0ffffff);
+			icon_draw(s, popup.items[i].icon, r.x + 8, r.y + 5,
+			    18);
+		}
+		text(s, r.x + left, r.y + 19, popup.items[i].label, 14, 0,
+		    ink);
+		if (popup.items[i].hint[0] != '\0')
+			text(s, r.x + r.w - 10 - text_width(
+			    popup.items[i].hint, 12, 0), r.y + 18,
+			    popup.items[i].hint, 12, 0, on ? 0xd0ffffff :
+			    theme.soft);
+	}
+}
+
+void
+popup_open(const struct item *items, int n, void (*chosen)(unsigned, int),
+    unsigned id)
+{
+	int i, w = 150, h = 12, x = point_x, y = point_y, icons = 0;
+
+	popup.n = n > POPUP_MOST ? POPUP_MOST : n;
+	for (i = 0; i < popup.n; i++) {
+		int wide;
+
+		popup.items[i].line = items[i].label == NULL;
+		popup.items[i].icon = items[i].icon;
+		popup.items[i].cmd = items[i].cmd;
+		popup.items[i].off = items[i].off;
+		popup.items[i].checked = items[i].checked;
+		snprintf(popup.items[i].label, sizeof(popup.items[i].label),
+		    "%s", items[i].label != NULL ? items[i].label : "");
+		snprintf(popup.items[i].hint, sizeof(popup.items[i].hint),
+		    "%s", items[i].hint != NULL ? items[i].hint : "");
+		icons |= items[i].icon != ICON_NONE;
+		wide = text_width(popup.items[i].label, 14, 0) + 66;
+		if (items[i].hint != NULL)
+			wide += text_width(items[i].hint, 12, 0) + 24;
+		w = wide > w ? wide : w;
+		h += items[i].label == NULL ? POPUP_GAP : POPUP_ROW;
+	}
+	popup.icons = icons;
+	popup.chosen = chosen;
+	popup.id = id;
+	popup.hover = -1;
+	popup.x = x;
+	popup.y = y;
+	popup.moved = false;
+	/* Keep it on the screen, and off the bar. */
+	if (x + w > screen->w - 4)
+		x = screen->w - 4 - w;
+	if (y + h > screen->h - 4)
+		y = y - h;
+	if (rect_has(bar_rect(), point_x, point_y))
+		y = settings.bar_top ? bar_size() + 4 : screen->h -
+		    bar_size() - h - 4;
+	overlay_hide(MENU);
+	overlay_hide(CALENDAR);
+	overlay_hide(TIP);
+	overlays[POPUP].open = false;
+	overlay_show(POPUP, (struct rect){ x < 4 ? 4 : x, y < 4 ? 4 : y, w,
+	    h });
+}
+
+static int
+popup_find(int x, int y)
+{
+	struct rect at = overlays[POPUP].at;
+	int i;
+
+	for (i = 0; i < popup.n; i++)
+		if (!popup.items[i].line && !popup.items[i].off &&
+		    rect_has(popup_row(i), x - at.x, y - at.y))
+			return i;
+	return -1;
+}
+
+static void
+popup_choose(int i)
+{
+	void (*chosen)(unsigned, int) = popup.chosen;
+	unsigned id = popup.id;
+
+	overlay_hide(POPUP);
+	if (i >= 0 && chosen != NULL)
+		chosen(id, popup.items[i].cmd);
+}
+
+static void
+popup_key(const struct key *k)
+{
+	int step = k->ch == K_DOWN ? 1 : k->ch == K_UP ? -1 : 0, i, at;
+
+	if (k->ch == 27)
+		overlay_hide(POPUP);
+	else if (k->ch == '\r' && popup.hover >= 0)
+		popup_choose(popup.hover);
+	else if (step != 0) {
+		at = popup.hover < 0 && step < 0 ? 0 : popup.hover;
+		for (i = 0; i < popup.n; i++) {
+			at = (at + step + popup.n) % popup.n;
+			if (!popup.items[at].line && !popup.items[at].off)
+				break;
+		}
+		popup.hover = at;
+		overlay_dirty(POPUP);
+	}
+}
+
+/* ---- The menu ---- */
+
+enum { MENU_W = 330, MENU_HEAD = 58, MENU_ROW = 34, MENU_FOOT = 48 };
+
+static struct {
+	struct field find;
+	const struct program *found[32];
+	int n, hover, foot;
+} menu;
+
+static bool
+matches(const struct program *p, const char *find)
+{
+	const char *in[2] = { p->name, p->words };
+	size_t n = strlen(find);
+	int i;
+
+	/* At the start of any of its words. */
+	for (i = 0; i < 2; i++) {
+		const char *s = in[i];
+
+		while (s != NULL && *s != '\0') {
+			if (strncasecmp(s, find, n) == 0)
+				return true;
+			s += strcspn(s, " ");
+			s += strspn(s, " ");
+		}
+	}
+	return false;
+}
+
+static bool
+other_shown(int i)
+{
+	return i < OTHERS - 2 || output.real;
+}
+
+static void
+menu_search(void)
+{
+	const char *find = menu.find.text;
+	int pass, i;
+
+	menu.n = 0;
+	if (*find == '\0') {
+		for (i = 0; i < nprograms; i++)
+			menu.found[menu.n++] = &programs[i];
+		menu.hover = -1;
+		overlay_dirty(MENU);
+		return;
+	}
+	/* Those whose name starts like it come first. */
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; i < nprograms + OTHERS; i++) {
+			const struct program *p = i < nprograms ?
+			    &programs[i] : &others[i - nprograms];
+			bool first = strncasecmp(p->name, find,
+			    strlen(find)) == 0;
+
+			if (i >= nprograms && !other_shown(i - nprograms))
+				continue;
+			if (menu.n < nprograms && first == (pass == 0) &&
+			    matches(p, find))
+				menu.found[menu.n++] = p;
+		}
+	menu.hover = menu.n > 0 ? 0 : -1;
+	overlay_dirty(MENU);
+}
+
+static struct rect
+menu_row(int i)
+{
+	return (struct rect){ 8, MENU_HEAD + 48 + i * MENU_ROW, MENU_W - 16,
+	    MENU_ROW };
+}
+
+static struct rect
+menu_button(int i)
+{
+	int n = output.real ? 4 : 2, h = overlays[MENU].at.h;
+
+	return (struct rect){ MENU_W - 10 - (n - i) * 42, h - MENU_FOOT + 7,
+	    38, 34 };
+}
+
+static const enum icon foot_icons[4] = { ICON_SETTINGS, ICON_QUIT,
+	ICON_RESTART, ICON_POWER };
+static const char *const foot_names[4] = { "Settings", "Quit the Desktop",
+	"Restart", "Shut Down" };
+
+static void
+menu_paint(struct surface *s)
+{
+	int round = corner(), i;
+	const char *user = getenv("USER");
+
+	panel(s);
+	round_fill(s, (struct rect){ 0, 0, s->w, MENU_HEAD }, round, 0,
+	    mix(theme.accent, 0xff0c1430, 62, 100), theme.accent);
+	fill(s, (struct rect){ round, 1, s->w - 2 * round, 1 }, 0x50ffffff);
+	blit(s, logo_menu, (struct rect){ 0, 0, logo_menu->w, logo_menu->h },
+	    12, (MENU_HEAD - logo_menu->h) / 2);
+	text(s, 88, 36, "bryairBSD", 20, TEXT_BOLD, 0xffffffff);
+	field_draw(s, (struct rect){ 12, MENU_HEAD + 10, s->w - 24, 30 },
+	    &menu.find, "Type to search", true);
+	for (i = 0; i < menu.n; i++) {
+		struct rect r = menu_row(i);
+		bool on = i == menu.hover;
+
+		if (on) {
+			accent_fill(s, r, false);
+			round_fill(s, (struct rect){ r.x + 6, r.y + 4, 26,
+			    26 }, 5, 5, 0xd0ffffff, 0xd0ffffff);
+		}
+		icon_draw(s, menu.found[i]->icon, r.x + 8, r.y + 6, 22);
+		text(s, r.x + 44, r.y + 22, menu.found[i]->name, 15, 0, on ?
+		    0xffffffff : theme.ink);
+	}
+	if (menu.n == 0)
+		text(s, 20, MENU_HEAD + 74, "Nothing found", 15, 0,
+		    theme.soft);
+	fill(s, (struct rect){ 12, s->h - MENU_FOOT, s->w - 24, 1 },
+	    theme.line);
+	if (menu.foot >= 0)
+		text(s, 20, s->h - MENU_FOOT + 29, foot_names[menu.foot], 14,
+		    0, theme.soft);
+	else if (user != NULL)
+		text_fit(s, 20, s->h - MENU_FOOT + 29, 130, user, 14,
+		    TEXT_BOLD, theme.ink);
+	for (i = 0; i < (output.real ? 4 : 2); i++) {
+		struct rect r = menu_button(i);
+
+		if (menu.foot == i)
+			round_fill(s, r, 6, 6, theme.hover, theme.hover);
+		icon_draw(s, foot_icons[i], r.x + 8, r.y + 6, 22);
+	}
+}
+
+void
+menu_toggle(void)
+{
+	struct rect area = work_area();
+	int h = MENU_HEAD + 48 + nprograms * MENU_ROW + 8 + MENU_FOOT;
+
+	if (overlays[MENU].open) {
+		overlay_hide(MENU);
+		bar_changed();
+		return;
+	}
+	shell_close();
+	menu.find.text[0] = '\0';
+	menu.find.at = 0;
+	menu.find.all = false;
+	menu.foot = -1;
+	menu_search();
+	overlay_show(MENU, (struct rect){ 6, settings.bar_top ? area.y + 6 :
+	    area.h - 6 - h, MENU_W, h });
+	bar_changed();
+}
+
+static void
+menu_start(const struct program *p)
+{
+	overlay_hide(MENU);
+	bar_changed();
+	p->open();
+}
+
+static void
+menu_foot(int i)
+{
+	menu_start(i == 0 ? &programs[7] : &others[OTHERS - POWERS + i - 1]);
+}
+
+static void
+menu_point(int x, int y)
+{
+	struct rect at = overlays[MENU].at;
+	int hover = menu.find.text[0] != '\0' ? menu.hover : -1, foot = -1, i;
+
+	for (i = 0; i < menu.n; i++)
+		if (rect_has(menu_row(i), x - at.x, y - at.y))
+			hover = i;
+	for (i = 0; i < (output.real ? 4 : 2); i++)
+		if (rect_has(menu_button(i), x - at.x, y - at.y))
+			foot = i;
+	if (hover != menu.hover || foot != menu.foot) {
+		menu.hover = hover;
+		menu.foot = foot;
+		overlay_dirty(MENU);
+	}
+}
+
+static void
+menu_key(const struct key *k)
+{
+	int step = k->ch == K_DOWN || k->ch == '\t' ? 1 : k->ch == K_UP ? -1 :
+	    0;
+
+	if (k->ch == 27) {
+		overlay_hide(MENU);
+		bar_changed();
+	} else if (k->ch == '\r') {
+		if (menu.hover >= 0)
+			menu_start(menu.found[menu.hover]);
+	} else if (step != 0 && menu.n > 0) {
+		if (menu.hover < 0)
+			menu.hover = step > 0 ? 0 : menu.n - 1;
+		else
+			menu.hover = (menu.hover + step + menu.n) % menu.n;
+		overlay_dirty(MENU);
+	} else if (field_key(&menu.find, k))
+		menu_search();
+	else
+		overlay_dirty(MENU);
+}
+
+enum { PIN_OPEN = 1000, PIN_TOGGLE };
+
+static void
+pin_do(unsigned index, int cmd)
+{
+	if (cmd == PIN_OPEN)
+		programs[index].open();
+	else {
+		settings.pins ^= 1 << index;
+		desk_settings();
+	}
+}
+
+static void
+pin_menu(int index)
+{
+	bool on = settings.pins >> index & 1;
+	struct item items[] = {
+		{ programs[index].icon, "Open", NULL, PIN_OPEN, false, false },
+		{ 0 },
+		{ ICON_NONE, on ? "Remove From Bar" : "Keep in Bar", NULL,
+		    PIN_TOGGLE, false, false },
+	};
+
+	popup_open(items, 3, pin_do, index);
+}
+
+/* ---- The menus of the desktop and the bar ---- */
+
+enum { D_TERMINAL, D_FILES, D_NEXT, D_BACKGROUND, D_LOOK, D_DARK, D_SHOT,
+	D_SHOW, D_SETTINGS, D_BAR, D_CLOCK24, D_SECONDS, D_DATE, D_MONITOR,
+	D_TOP, D_CENTER, D_NAMES };
+
+static void
+desktop_do(unsigned id, int cmd)
+{
+	bool changed = true;
+
+	(void)id;
+	switch (cmd) {
+	case D_NEXT:
+		/* Those that need nothing to be picked first. */
+		settings.wallpaper = (settings.wallpaper + 1) % WALL_COLOR;
+		toast("Background: %s", wall_names[settings.wallpaper]);
+		break;
+	case D_DARK:
+		settings.dark = !settings.dark;
+		break;
+	case D_CLOCK24:
+		settings.clock_24 = !settings.clock_24;
+		break;
+	case D_SECONDS:
+		settings.clock_seconds = !settings.clock_seconds;
+		break;
+	case D_DATE:
+		settings.clock_date = !settings.clock_date;
+		break;
+	case D_TOP:
+		settings.bar_top = !settings.bar_top;
+		break;
+	case D_CENTER:
+		settings.bar_center = !settings.bar_center;
+		break;
+	case D_NAMES:
+		settings.bar_names = !settings.bar_names;
+		break;
+	default:
+		changed = false;
+	}
+	if (changed) {
+		desk_settings();
+		return;
+	}
+	if (cmd == D_TERMINAL)
+		open_terminal();
+	else if (cmd == D_FILES)
+		open_files();
+	else if (cmd == D_BACKGROUND)
+		set_background();
+	else if (cmd == D_LOOK)
+		set_look();
+	else if (cmd == D_SHOT)
+		screenshot();
+	else if (cmd == D_SHOW)
+		show_desktop();
+	else if (cmd == D_SETTINGS)
+		open_settings();
+	else if (cmd == D_BAR)
+		set_bar();
+	else if (cmd == D_MONITOR)
+		monitor_open();
+}
+
+void
+desktop_menu(void)
+{
+	struct item items[] = {
+		{ .icon = ICON_PICTURE, .label = "Change Background",
+		    .cmd = D_BACKGROUND },
+		{ .label = "Next Background", .cmd = D_NEXT },
+		{ .icon = ICON_BRUSH, .label = "Colors and Look",
+		    .cmd = D_LOOK },
+		{ .label = "Dark Mode", .cmd = D_DARK,
+		    .checked = settings.dark },
+		{ 0 },
+		{ .icon = ICON_TERMINAL, .label = "Open Terminal",
+		    .hint = "Super+T", .cmd = D_TERMINAL },
+		{ .icon = ICON_FOLDER, .label = "Open Files",
+		    .hint = "Super+E", .cmd = D_FILES },
+		{ .icon = ICON_CAMERA, .label = "Take a Screenshot",
+		    .hint = "PrtSc", .cmd = D_SHOT },
+		{ 0 },
+		{ .label = "Show or Hide Windows", .hint = "Super+D",
+		    .cmd = D_SHOW, .off = nwindows == 0 },
+		{ .icon = ICON_SETTINGS, .label = "Settings",
+		    .hint = "Super+I", .cmd = D_SETTINGS },
+	};
+
+	popup_open(items, sizeof(items) / sizeof(*items), desktop_do, 0);
+}
+
+static void
+bar_menu(void)
+{
+	struct item items[] = {
+		{ .label = "On Top of the Screen", .cmd = D_TOP,
+		    .checked = settings.bar_top },
+		{ .label = "In the Middle", .cmd = D_CENTER,
+		    .checked = settings.bar_center },
+		{ .label = "Show Names", .cmd = D_NAMES,
+		    .checked = settings.bar_names },
+		{ 0 },
+		{ .label = "Show or Hide Windows", .hint = "Super+D",
+		    .cmd = D_SHOW, .off = nwindows == 0 },
+		{ .icon = ICON_MONITOR, .label = "System Monitor",
+		    .cmd = D_MONITOR },
+		{ .icon = ICON_SETTINGS, .label = "Bar Settings",
+		    .cmd = D_BAR },
+	};
+
+	popup_open(items, sizeof(items) / sizeof(*items), desktop_do, 0);
+}
+
+static void
+clock_menu(void)
+{
+	struct item items[] = {
+		{ .label = "24 Hours", .cmd = D_CLOCK24,
+		    .checked = settings.clock_24 },
+		{ .label = "Seconds", .cmd = D_SECONDS,
+		    .checked = settings.clock_seconds },
+		{ .label = "Date", .cmd = D_DATE,
+		    .checked = settings.clock_date },
+		{ 0 },
+		{ .icon = ICON_SETTINGS, .label = "Clock Settings",
+		    .cmd = D_BAR },
+	};
+
+	popup_open(items, sizeof(items) / sizeof(*items), desktop_do, 0);
+}
+
+/* ---- The calendar ---- */
+
+static struct {
+	int year, month;		/* that's shown */
+	int over;			/* 1 back, 2 on */
+} calendar;
+
+static struct rect
+calendar_arrow(int i)
+{
+	return (struct rect){ i == 0 ? 10 : 252, 12, 28, 28 };
+}
+
+static void
+calendar_paint(struct surface *s)
+{
+	static const char *const days[7] = { "Mo", "Tu", "We", "Th", "Fr",
+	    "Sa", "Su" };
+	time_t now = time(NULL);
+	struct tm today, tm = { .tm_year = calendar.year, .tm_mon =
+	    calendar.month, .tm_mday = 1, .tm_hour = 12, .tm_isdst = -1 };
+	char buf[64];
+	int i, d, first, last;
+
+	panel(s);
+	if (localtime_r(&now, &today) == NULL || mktime(&tm) == -1)
+		return;
+	first = (tm.tm_wday + 6) % 7;
+	strftime(buf, sizeof(buf), "%B %Y", &tm);
+	text(s, (s->w - text_width(buf, 16, TEXT_BOLD)) / 2, 32, buf, 16,
+	    TEXT_BOLD, theme.ink);
+	for (i = 0; i < 2; i++) {
+		struct rect r = calendar_arrow(i);
+		float x = r.x + 14, k = i == 0 ? 3 : -3;
+
+		if (calendar.over == i + 1)
+			round_fill(s, r, 6, 6, theme.hover, theme.hover);
+		line(s, x + k, r.y + 9, x - k, r.y + 14, 2, theme.accent);
+		line(s, x + k, r.y + 19, x - k, r.y + 14, 2, theme.accent);
+	}
+	for (i = 0; i < 7; i++)
+		text(s, 12 + i * 38 + (38 - text_width(days[i], 12,
+		    TEXT_BOLD)) / 2, 62, days[i], 12, TEXT_BOLD, theme.soft);
+	tm.tm_mon++;
+	tm.tm_mday = 0;
+	tm.tm_isdst = -1;
+	mktime(&tm);
+	last = tm.tm_mday;
+	for (d = 1; d <= last; d++) {
+		int at = first + d - 1;
+		struct rect r = { 12 + at % 7 * 38, 70 + at / 7 * 30, 38, 30 };
+		bool on = d == today.tm_mday && calendar.month ==
+		    today.tm_mon && calendar.year == today.tm_year;
+
+		snprintf(buf, sizeof(buf), "%d", d);
+		if (on)
+			accent_fill(s, grown(r, -2), false);
+		text(s, r.x + (38 - text_width(buf, 14, on ? TEXT_BOLD : 0)) /
+		    2, r.y + 20, buf, 14, on ? TEXT_BOLD : 0, on ? 0xffffffff :
+		    at % 7 >= 5 ? theme.soft : theme.ink);
+	}
+	strftime(buf, sizeof(buf), "Today is %A, %d %B", &today);
+	fill(s, (struct rect){ 12, s->h - 34, s->w - 24, 1 }, theme.line);
+	text(s, (s->w - text_width(buf, 13, 0)) / 2, s->h - 13, buf, 13, 0,
+	    theme.soft);
+}
+
+static void
+calendar_move(int months)
+{
+	calendar.month += months;
+	calendar.year += calendar.month < 0 ? -1 : calendar.month > 11 ? 1 : 0;
+	calendar.month = (calendar.month + 12) % 12;
+	overlay_dirty(CALENDAR);
+}
+
+static void
+calendar_toggle(void)
+{
+	struct rect area = work_area();
+	time_t now = time(NULL);
+	struct tm tm;
+
+	if (overlays[CALENDAR].open) {
+		shell_close();
+		return;
+	}
+	shell_close();
+	if (localtime_r(&now, &tm) == NULL)
+		return;
+	calendar.year = tm.tm_year;
+	calendar.month = tm.tm_mon;
+	calendar.over = 0;
+	overlay_show(CALENDAR, (struct rect){ screen->w - 296, settings.bar_top
+	    ? area.y + 6 : area.h - 292, 290, 286 });
+	bar_changed();
+}
+
+/* ---- Going through the windows with Alt and Tab ---- */
+
+static struct {
+	unsigned ids[16];
+	int n, at;
+} switcher;
+
+static void
+switcher_paint(struct surface *s)
+{
+	int i;
+
+	panel(s);
+	for (i = 0; i < switcher.n; i++) {
+		struct window *w = window_find(switcher.ids[i]);
+		struct rect r = { 8, 8 + i * 38, s->w - 16, 38 };
+
+		if (w == NULL)
+			continue;
+		if (i == switcher.at)
+			accent_fill(s, r, false);
+		icon_draw(s, w->app->icon, r.x + 10, r.y + 7, 24);
+		text_fit(s, r.x + 46, r.y + 24, r.w - 56, w->title, 15, 0,
+		    i == switcher.at ? 0xffffffff : w->minimized ? theme.soft :
+		    theme.ink);
+	}
+}
+
+void
+switcher_step(bool back)
+{
+	struct window *list[MAXWINDOWS];
+	int i, n;
+
+	if (!overlays[SWITCHER].open) {
+		n = last_used(list);
+		if (n == 0)
+			return;
+		shell_close();
+		switcher.n = n > 16 ? 16 : n;
+		for (i = 0; i < switcher.n; i++)
+			switcher.ids[i] = list[i]->id;
+		/* The first one is in use already. */
+		switcher.at = 0;
+		n = 16 + switcher.n * 38;
+		overlay_show(SWITCHER, (struct rect){ screen->w / 2 - 190,
+		    (screen->h - n) / 2, 380, n });
+	}
+	switcher.at = (switcher.at + (back ? switcher.n - 1 : 1)) % switcher.n;
+	overlay_dirty(SWITCHER);
+}
+
+void
+switcher_done(void)
+{
+	struct window *w;
+
+	if (!overlays[SWITCHER].open)
+		return;
+	overlay_hide(SWITCHER);
+	w = window_find(switcher.ids[switcher.at]);
+	if (w != NULL)
+		window_show(w);
+}
+
+/* ---- Names and messages ---- */
+
+static char tip_text[128], toast_text[256];
+static int64_t toast_until;
+
+static void
+tip_paint(struct surface *s)
+{
+	panel(s);
+	text_fit(s, 10, 19, s->w - 16, tip_text, 13, 0, theme.ink);
+}
+
+static void
+tip_show(void)
+{
+	struct rect b = bar_rect(), r = { 0, 0, 0, 28 };
+
+	if (over.part == PART_PIN)
+		snprintf(tip_text, sizeof(tip_text), "%s",
+		    programs[over.index].name);
+	else if (over.part == PART_TASK && over.index < nwindows)
+		snprintf(tip_text, sizeof(tip_text), "%s",
+		    tasks[over.index]->title);
+	else
+		return;
+	r.w = text_width(tip_text, 13, 0) + 20;
+	r.w = r.w > 400 ? 400 : r.w;
+	r.x = over.r.x + (over.r.w - r.w) / 2;
+	r.x = r.x < 4 ? 4 : r.x + r.w > screen->w - 4 ? screen->w - 4 - r.w :
+	    r.x;
+	r.y = settings.bar_top ? b.h + 6 : b.y - 34;
+	overlay_show(TIP, r);
+}
+
+static void
+toast_paint(struct surface *s)
+{
+	panel(s);
+	icon_draw(s, ICON_INFO, 12, 9, 22);
+	text_fit(s, 44, 26, s->w - 56, toast_text, 14, 0, theme.ink);
+}
+
+void
+toast(const char *fmt, ...)
+{
+	va_list ap;
+	int w;
+
+	va_start(ap, fmt);
+	vsnprintf(toast_text, sizeof(toast_text), fmt, ap);
+	va_end(ap);
+	if (screen == NULL)
+		return;
+	w = text_width(toast_text, 14, 0) + 62;
+	w = w > screen->w - 40 ? screen->w - 40 : w;
+	overlay_show(TOAST, (struct rect){ (screen->w - w) / 2,
+	    settings.bar_top ? bar_size() + 24 : screen->h - bar_size() - 64,
+	    w, 40 });
+	toast_until = now_ms() + 3500;
+}
+
+/* ---- What the window manager calls ---- */
+
+bool
+shell_needs_paint(void)
+{
+	int i;
+
+	clock_update();
+	for (i = 0; i < OVERLAYS; i++)
+		if (overlays[i].motion.length > 0 || (overlays[i].open &&
+		    overlays[i].dirty))
+			return true;
+	return bar_dirty;
+}
+
+void
+shell_paint(void)
+{
+	int i;
+
+	if (bar_dirty)
+		bar_paint();
+	for (i = 0; i < OVERLAYS; i++) {
+		struct overlay *o = &overlays[i];
+
+		if (!o->open || !o->dirty)
+			continue;
+		o->paint(o->pic);
+		o->dirty = false;
+		damage(o->motion.at);
+	}
+}
+
+bool
+shell_step(int64_t now)
+{
+	bool any = false;
+	int i;
+
+	for (i = 0; i < OVERLAYS; i++) {
+		struct overlay *o = &overlays[i];
+
+		if (o->motion.length == 0)
+			continue;
+		any = true;
+		damage(grown(o->motion.at, SHADOW));
+		motion_step(&o->motion, now);
+		damage(grown(o->motion.at, SHADOW));
+	}
+	return any;
+}
+
+int
+shell_timeout(int64_t now)
+{
+	int wait = 1000;
+
+	if (settings.clock_seconds) {
+		struct timespec ts;
+
+		clock_gettime(CLOCK_REALTIME, &ts);
+		wait = 1001 - (int)(ts.tv_nsec / 1000000);
+	}
+	if (overlays[TOAST].open) {
+		if (now >= toast_until)
+			overlay_hide(TOAST);
+		else if (toast_until - now < wait)
+			wait = (int)(toast_until - now);
+	}
+	if (tip_at != 0) {
+		if (now >= tip_at) {
+			tip_at = 0;
+			tip_show();
+		} else if (tip_at - now < wait)
+			wait = (int)(tip_at - now);
+	}
+	return wait;
+}
+
+void
+shell_draw(struct surface *s)
+{
+	struct rect b = bar_rect();
+	int i;
+
+	blit_opaque(s, bar, (struct rect){ 0, 0, b.w, b.h }, 0, b.y);
+	for (i = 0; i < OVERLAYS; i++) {
+		struct overlay *o = &overlays[i];
+		struct rect at = o->motion.at;
+
+		if (!showing(o) || rect_empty(rect_and(grown(at, SHADOW),
+		    s->clip)))
+			continue;
+		box_shadow(s, at, 14, o->motion.alpha);
+		blit_alpha(s, o->pic, at.x, at.y, o->motion.alpha);
+	}
+}
+
+bool
+shell_open(void)
+{
+	return overlays[MENU].open || overlays[POPUP].open ||
+	    overlays[CALENDAR].open;
+}
+
+void
+shell_close(void)
+{
+	overlay_hide(MENU);
+	overlay_hide(POPUP);
+	overlay_hide(CALENDAR);
+	overlay_hide(TIP);
+	tip_at = 0;
+	bar_changed();
+}
+
+void
+shell_forget(void)
+{
+	over = (struct slot){ 0 };
+	overlay_hide(TIP);
+	tip_at = 0;
+}
+
+static void
+set_over(struct slot now)
+{
+	bool names = now.part == PART_PIN || (now.part == PART_TASK &&
+	    (!settings.bar_names || now.r.w < 60));
+
+	if (now.part == over.part && now.index == over.index)
+		return;
+	over = now;
+	bar_changed();
+	tip_at = 0;
+	if (names && !shell_open())
+		/* Once one is there, the next ones come at once. */
+		tip_at = now_ms() + (overlays[TIP].open ? 1 : 450);
+	overlay_hide(TIP);
+}
+
+bool
+shell_point(int x, int y)
+{
+	struct overlay *o;
+	int i;
+
+	point_x = x;
+	point_y = y;
+	if (overlays[POPUP].open) {
+		int at = popup_find(x, y);
+
+		if (abs(x - popup.x) + abs(y - popup.y) > 6)
+			popup.moved = true;
+		if (at != popup.hover) {
+			popup.hover = at;
+			overlay_dirty(POPUP);
+		}
+		if (rect_has(overlays[POPUP].at, x, y)) {
+			set_over((struct slot){ 0 });
+			return true;
+		}
+	}
+	if (overlays[CALENDAR].open) {
+		struct rect at = overlays[CALENDAR].at;
+		int which = 0;
+
+		for (i = 0; i < 2; i++)
+			if (rect_has(calendar_arrow(i), x - at.x, y - at.y))
+				which = i + 1;
+		if (which != calendar.over) {
+			calendar.over = which;
+			overlay_dirty(CALENDAR);
+		}
+	}
+	if (overlays[MENU].open)
+		menu_point(x, y);
+	for (i = 0; i <= POPUP; i++) {
+		o = &overlays[i];
+		if (o->open && rect_has(o->at, x, y)) {
+			set_over((struct slot){ 0 });
+			return true;
+		}
+	}
+	set_over(bar_find(x, y));
+	/* While a menu is open, the windows don't light up. */
+	return over.part != PART_NONE || shell_open();
+}
+
+bool
+shell_press(int button)
+{
+	struct slot at;
+	struct window *w;
+	int i;
+
+	for (i = POPUP; i >= 0; i--)
+		if (overlays[i].open && rect_has(overlays[i].at, point_x,
+		    point_y)) {
+			if (i == POPUP)
+				popup.moved = true;
+			return true;	/* done when it's let go */
+		}
+	at = bar_find(point_x, point_y);
+	if (at.part == PART_START && button == 1) {
+		menu_toggle();
+		return true;
+	}
+	if (at.part == PART_CLOCK && button == 1) {
+		calendar_toggle();
+		return true;
+	}
+	if (shell_open())
+		shell_close();
+	overlay_hide(TIP);
+	tip_at = 0;
+	switch (at.part) {
+	case PART_NONE:
+		return false;
+	case PART_START:
+		desktop_menu();
+		break;
+	case PART_CLOCK:
+		if (button == 3)
+			clock_menu();
+		break;
+	case PART_PIN:
+		if (button == 3)
+			pin_menu(at.index);
+		else
+			programs[at.index].open();
+		break;
+	case PART_TASK:
+		w = tasks[at.index];
+		if (button == 3)
+			window_menu(w);
+		else if (button == 2)
+			window_close(w);
+		else if (window_focused(w))
+			window_minimize(w);
+		else
+			window_show(w);
+		break;
+	case PART_REST:
+		if (button == 3)
+			bar_menu();
+		break;
+	}
+	return true;
+}
+
+bool
+shell_release(int button)
+{
+	struct rect at;
+
+	if (overlays[POPUP].open) {
+		/* The click that opened it doesn't choose anything yet. */
+		if (popup.moved && popup.hover >= 0)
+			popup_choose(popup.hover);
+		return true;
+	}
+	if (overlays[MENU].open && rect_has(overlays[MENU].at, point_x,
+	    point_y)) {
+		bool on_row = menu.hover >= 0 && rect_has(menu_row(menu.hover),
+		    point_x - overlays[MENU].at.x, point_y -
+		    overlays[MENU].at.y);
+
+		if (menu.foot >= 0)
+			menu_foot(menu.foot);
+		else if (on_row && button == 3) {
+			const struct program *p = menu.found[menu.hover];
+
+			if (p >= programs && p < programs + nprograms)
+				pin_menu((int)(p - programs));
+		} else if (on_row)
+			menu_start(menu.found[menu.hover]);
+		return true;
+	}
+	at = overlays[CALENDAR].at;
+	if (overlays[CALENDAR].open && rect_has(at, point_x, point_y)) {
+		if (calendar.over != 0)
+			calendar_move(calendar.over == 1 ? -1 : 1);
+		return true;
+	}
+	return false;
+}
+
+bool
+shell_wheel(float steps)
+{
+	if (overlays[CALENDAR].open && rect_has(overlays[CALENDAR].at,
+	    point_x, point_y))
+		calendar_move(steps > 0 ? -1 : 1);
+	return shell_open() || over.part != PART_NONE;
+}
+
+bool
+shell_key(const struct key *k)
+{
+	if (overlays[POPUP].open)
+		popup_key(k);
+	else if (overlays[MENU].open)
+		menu_key(k);
+	else if (overlays[CALENDAR].open) {
+		if (k->ch == K_LEFT || k->ch == K_RIGHT)
+			calendar_move(k->ch == K_LEFT ? -1 : 1);
+		else
+			shell_close();
+	} else if (overlays[SWITCHER].open) {
+		if (k->ch == 27)
+			overlay_hide(SWITCHER);
+	} else
+		return false;
+	return true;
+}
