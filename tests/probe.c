@@ -76,6 +76,8 @@ main(int argc, char **argv)
 		return 1;
 	}
 	w = bde_open(b, "Probe", 300, 200, 0);
+	if (strncmp(how, "/", 1) == 0)
+		printf("opened %s\n", how);
 	while (bde_next(b, &e, -1)) {
 		switch (e.type) {
 		case BDE_DRAW:
@@ -102,6 +104,10 @@ main(int argc, char **argv)
 				bde_copy(w, "from \xc3\xbc the app");
 			if (e.key == 'v')
 				bde_paste(w);
+			if (e.key == 'o')
+				bde_pick_open(w, "txt md");
+			if (e.key == 's')
+				bde_pick_save(w, "/tmp/x/new", "txt");
 			if (e.key == 'm')
 				bde_menu(w, items, 3);
 			if (e.key == 'l') {	/* a long one */
@@ -128,6 +134,10 @@ main(int argc, char **argv)
 			break;
 		case BDE_CHOSEN:
 			printf("chosen %d\n", e.command);
+			break;
+		case BDE_PICKED:
+			printf("picked %s\n", e.text != NULL ? e.text :
+			    "nothing");
 			break;
 		case BDE_PASTED:
 			if (strlen(e.text) > 100)

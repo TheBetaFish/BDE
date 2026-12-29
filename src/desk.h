@@ -146,9 +146,19 @@ const struct surface *program_icon(const char *name);
 /* A terminal at a folder, or NULL for home; and a program, or NULL. */
 void terminal_open(const char *folder, char *const argv[]);
 void files_open(const char *path);
-/* Let a picture be picked. */
-void files_pick(const char *path, const char *title,
-    void (*picked)(const char *path));
+/* Let a file be picked, to open or to save. */
+struct pick {
+	bool save;
+	const char *endings;	/* like "txt md"; "" is any, NULL pictures */
+	const char *name;	/* what to call it, when saving */
+	/* Called once, with NULL if the user doesn't want to. */
+	void (*done)(unsigned id, const char *path);
+	unsigned id;
+};
+unsigned files_pick(const char *folder, const char *title,
+    const struct pick *pick);		/* its window, or 0 */
+/* Does a name end in one of these? */
+bool has_ending(const char *name, const char *endings);
 void files_changed(const char *folder);
 void picture_open(const char *path);
 void editor_open(const char *path);

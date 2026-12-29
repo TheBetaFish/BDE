@@ -44,9 +44,12 @@
 #undef text
 #include "bde.h"
 
+/* On no image nothing is drawn. */
 static struct surface
 on(struct bde_image *i)
 {
+	if (i == NULL)
+		return (struct surface){ 0 };
 	return (struct surface){ .w = i->w, .h = i->h, .stride = i->stride,
 	    .px = i->px, .clip = { 0, 0, i->w, i->h } };
 }

@@ -19,8 +19,9 @@
 #include <unistd.h>
 
 #include "look.h"
+#include "programs.h"
 
-enum { HEAD = 40, NAMES = 24, ROW = 26, SIDE = 148, CELL_W = 126, CELL_H = 116,
+enum { HEAD = 40, FOOT = 46, NAMES = 24, ROW = 26, SIDE = 148, CELL_W = 126, CELL_H = 116,
 	THUMB_W = 104, THUMB_H = 72 };
 
 struct entry {
@@ -42,7 +43,10 @@ struct files {
 	int over;		/* a button in the head, or a place + 10 */
 	struct field typed;	/* the path, while it's edited */
 	bool typing;
-	void (*picked)(const char *);	/* a picture is to be chosen */
+	bool picking;		/* it's only open for this: */
+	struct pick pick;
+	char endings[128];
+	struct field name;	/* what to save it as */
 	struct timespec changed;	/* the folder, when it was read */
 	int64_t look_at;		/* when to look at it again */
 	int job;		/* what cp or mv has to say, or -1 */
@@ -146,7 +150,7 @@ load(struct window *w, const char *select, bool again)
 	f->hover = -1;
 	if (!again)
 		f->scroll = (struct scroll){ 0 };
-	if (f->picked == NULL)
+	if (!f->picking)
 		window_title(w, in_trash(f) ? "Trash" : strcmp(f->path,
 		    home_folder()) == 0 ? "Home" : base_name(f->path));
 	window_dirty(w);
@@ -174,7 +178,9 @@ load(struct window *w, const char *select, bool again)
 			}
 			e.time = st.st_mtime;
 		}
-		if (f->picked != NULL && !e.folder && !is_picture(d->d_name))
+		if (f->picking && !e.folder && !(f->pick.endings == NULL ?
+		    is_picture(d->d_name) : has_ending(d->d_name,
+		    f->pick.endings)))
 			continue;
 		e.icon = e.folder ? ICON_FOLDER : is_picture(d->d_name) ?
 		    ICON_PICTURE : ICON_FILE;
@@ -765,10 +771,112 @@ is_text(const char *path)
 	return n >= 0 && memchr(buf, '\0', n) == NULL;
 }
 
+bool
+has_ending(const char *name, const char *endings)
+{
+	const char *dot = strrchr(base_name(name), '.');
+	size_t n;
+
+	if (endings[0] == '\0')
+		return true;
+	while (dot != NULL && *endings != '\0') {
+		n = strcspn(endings, " ");
+		if (n > 0 && strlen(dot + 1) == n && strncasecmp(dot + 1,
+		    endings, n) == 0)
+			return true;
+		endings += n + (endings[n] == ' ');
+	}
+	return false;
+}
+
+/* The user has made up their mind. */
+static void
+pick_finish(struct window *w, const char *path)
+{
+	struct files *f = w->data;
+	struct pick p = f->pick;
+
+	if (f->pick.done == NULL)
+		return;
+	f->pick.done = NULL;
+	window_kill(w);
+	p.done(p.id, path);
+}
+
+static char over_it[PATH_MAX];		/* what may be replaced */
+
+static void
+pick_over(unsigned id, const char *about)
+{
+	struct window *w = window_find(id);
+
+	(void)about;
+	if (w != NULL)
+		pick_finish(w, over_it);
+}
+
+static void
+pick_done(struct window *w)
+{
+	struct files *f = w->data;
+	char path[PATH_MAX], question[NAME_MAX + 64];
+	const char *name = f->name.text, *end = f->pick.endings;
+	struct stat st;
+	int n;
+
+	if (!f->pick.save) {
+		if (f->at < 0 || f->at >= f->n || !f->entries[f->at].on)
+			return;
+		if (path_of(f, f->at, path) && f->entries[f->at].folder)
+			go(w, path);
+		else
+			pick_finish(w, path);
+		return;
+	}
+	if (name[0] == '\0')
+		return;
+	if (name[0] == '~' && name[1] == '/')
+		n = snprintf(path, sizeof(path), "%s%s", home_folder(), name +
+		    1);
+	else
+		n = snprintf(path, sizeof(path), "%s%s%s", name[0] == '/' ?
+		    "" : f->path, name[0] == '/' ? "" : "/", name);
+	/* Without an ending it gets the first. */
+	if (end != NULL && end[0] != '\0' && strchr(base_name(name), '.') ==
+	    NULL && n > 0 && n < (int)sizeof(path))
+		n += snprintf(path + n, sizeof(path) - n, ".%.*s",
+		    (int)strcspn(end, " "), end);
+	if (n < 0 || n >= (int)sizeof(path)) {
+		toast("This name is too long");
+		return;
+	}
+	if (stat(path, &st) < 0)
+		pick_finish(w, path);
+	else if (S_ISDIR(st.st_mode)) {
+		go(w, path);
+		field_set(&f->name, "");
+	} else {
+		memcpy(over_it, path, sizeof(over_it));
+		snprintf(question, sizeof(question),
+		    "There's a %.80s already. Replace it?", base_name(path));
+		ask_for(question, "Replace", pick_over, w->id, NULL);
+	}
+}
+
+/* When saving, a file that's clicked gives its name. */
+static void
+pick_named(struct files *f)
+{
+	if (f->picking && f->pick.save && f->at >= 0 && f->at < f->n &&
+	    f->entries[f->at].on && !f->entries[f->at].folder)
+		field_set(&f->name, f->entries[f->at].name);
+}
+
 static void
 open_item(struct window *w, int i)
 {
 	struct files *f = w->data;
+	const struct program *app;
 	char path[PATH_MAX];
 	struct stat st;
 
@@ -776,18 +884,17 @@ open_item(struct window *w, int i)
 		return;
 	if (f->entries[i].folder)
 		go(w, path);
-	else if (f->picked != NULL) {
-		void (*picked)(const char *) = f->picked;
-
-		window_close(w);
-		picked(path);
-	} else if (stat(path, &st) < 0)
+	else if (f->picking)
+		pick_done(w);
+	else if (stat(path, &st) < 0)
 		ask_open("This file is gone, or it points to one that is.",
 		    "OK", NULL);
 	else if (access(path, R_OK) < 0)
 		ask_open("You aren't allowed to read this file.", "OK", NULL);
 	else if (f->entries[i].icon == ICON_PICTURE)
 		picture_open(path);
+	else if (!has_ending(path, "txt") && programs_for(path, &app, 1) == 1)
+		program_run(app, path);
 	else if (S_ISREG(st.st_mode) && is_text(path))
 		editor_open(path);
 	else
@@ -888,7 +995,7 @@ selected(struct files *f)
 
 enum { F_OPEN, F_EDIT, F_PAINT, F_BACKGROUND, F_CUT, F_COPY, F_PASTE, F_RENAME,
 	F_TRASH, F_FOLDER, F_FILE, F_TERMINAL, F_HIDDEN, F_GRID, F_NAME, F_SIZE,
-	F_DATE, F_BACK, F_EMPTY, F_PATH, F_WINDOW };
+	F_DATE, F_BACK, F_EMPTY, F_PATH, F_WINDOW, F_WITH, WITH_MOST = 6 };
 
 static void
 files_do(unsigned id, int cmd)
@@ -904,6 +1011,14 @@ files_do(unsigned id, int cmd)
 	one = f->at >= 0 && f->at < f->n && f->entries[f->at].on ? f->at : -1;
 	if (one >= 0 && !path_of(f, one, path))
 		return;
+	if (cmd >= F_WITH) {
+		const struct program *with[WITH_MOST];
+
+		if (one >= 0 && cmd - F_WITH < programs_for(path, with,
+		    WITH_MOST))
+			program_run(with[cmd - F_WITH], path);
+		return;
+	}
 	switch (cmd) {
 	case F_OPEN:
 		open_item(w, one);
@@ -991,8 +1106,10 @@ item_menu(struct window *w)
 	struct files *f = w->data;
 	struct entry *e = &f->entries[f->at];
 	bool several = selected(f) > 1, trash = in_trash(f);
-	struct item items[16];
-	int n = 0;
+	const struct program *with[WITH_MOST];
+	char path[PATH_MAX], labels[WITH_MOST][80];
+	struct item items[16 + WITH_MOST];
+	int n = 0, i, nwith;
 
 #define ADD(...) items[n++] = (struct item){ __VA_ARGS__ }
 	if (!several) {
@@ -1008,6 +1125,14 @@ item_menu(struct window *w)
 		} else if (!e->folder)
 			ADD(.icon = ICON_EDITOR, .label =
 			    "Open in Text Editor", .cmd = F_EDIT);
+		programs_load();
+		nwith = e->folder || !path_of(f, f->at, path) ? 0 :
+		    programs_for(path, with, WITH_MOST);
+		for (i = 0; i < nwith; i++) {
+			snprintf(labels[i], sizeof(labels[i]), "Open in %s",
+			    with[i]->name);
+			ADD(.label = labels[i], .cmd = F_WITH + i);
+		}
 		ADD(0);
 	}
 	if (trash)
@@ -1100,6 +1225,8 @@ view(struct window *w)
 {
 	int x = side(w), y = HEAD + (settings.files_grid ? 0 : NAMES);
 
+	if (((struct files *)w->data)->picking)
+		return (struct rect){ x, y, w->w - x, w->h - y - FOOT };
 	return (struct rect){ x, y, w->w - x, w->h - y };
 }
 
@@ -1153,6 +1280,17 @@ head_button(struct window *w, int i)	/* 1 up, 2 home, 3 path, 4 view */
 		return (struct rect){ 88, 6, w->w - 88 - 50, 28 };
 	return (struct rect){ i == 4 ? w->w - 42 : 8 + (i - 1) * 38, 6, 34,
 	    27 };
+}
+
+/* At the bottom, when a file is picked: 5 cancel, 6 open or save, 7 name */
+static struct rect
+foot_button(struct window *w, int i)
+{
+	int y = w->h - FOOT + 8;
+
+	if (i == 7)
+		return (struct rect){ 12, y, w->w - 220, 30 };
+	return (struct rect){ w->w - (i == 5 ? 196 : 100), y, 88, 30 };
 }
 
 static struct rect
@@ -1311,7 +1449,10 @@ files_paint(struct window *w, struct surface *s)
 	s->clip = all;
 	if (f->error[0] != '\0' || f->n == 0)
 		text_fit(s, v.x + 20, v.y + 40, v.w - 40, f->error[0] != '\0' ?
-		    f->error : f->picked != NULL ? "There are no pictures here" :
+		    f->error : f->picking ? f->pick.endings == NULL ?
+		    "There are no pictures here" : f->pick.save ?
+		    "There are no files like this here yet" :
+		    "There's nothing here to open" :
 		    "This folder is empty", 15, 0, theme.soft);
 	scroll_draw(s, &f->scroll, files_track(w));
 	if (!settings.files_grid) {
@@ -1351,6 +1492,20 @@ files_paint(struct window *w, struct surface *s)
 			text(s, r.x + 38, r.y + 20, places[i].name, 14, 0, on ?
 			    0xffffffff : theme.ink);
 		}
+	}
+	if (f->picking) {
+		int y = s->h - FOOT;
+
+		gradient(s, (struct rect){ 0, y, s->w, FOOT },
+		    theme.panel_top, theme.panel_bottom);
+		fill(s, (struct rect){ 0, y, s->w, 1 }, theme.line);
+		if (f->pick.save)
+			field_draw(s, foot_button(w, 7), &f->name, "Name",
+			    !f->typing);
+		button_draw(s, foot_button(w, 5), "Cancel", f->over == 5,
+		    false);
+		button_draw(s, foot_button(w, 6), f->pick.save ? "Save" :
+		    "Open", f->over == 6, true);
 	}
 	head_paint(w, s);
 }
@@ -1398,6 +1553,7 @@ move_to(struct window *w, int i, bool more)
 	} else
 		select_only(w, i);
 	item_show(w, i);
+	pick_named(f);
 	window_tick(w, 0);
 }
 
@@ -1422,6 +1578,24 @@ files_key(struct window *w, const struct key *k)
 		window_dirty(w);
 		return;
 	}
+	if (f->picking && k->ch == 27) {
+		window_close(w);
+		return;
+	}
+	if (f->picking && f->pick.save) {
+		/* What's typed is the name. Up and down are for the list. */
+		if (k->ch == '\r')
+			pick_done(w);
+		else if (k->ch != K_UP && k->ch != K_DOWN && k->ch !=
+		    K_PAGEUP && k->ch != K_PAGEDOWN && !(ctrl && (k->plain ==
+		    'l' || k->plain == 'h'))) {
+			field_key(&f->name, k);
+			window_dirty(w);
+			return;
+		}
+		if (k->ch == '\r')
+			return;
+	}
 	if (ctrl) {
 		switch (k->plain) {
 		case 'h':
@@ -1441,7 +1615,7 @@ files_key(struct window *w, const struct key *k)
 			window_dirty(w);
 			break;
 		case 'a':
-			for (i = 0; i < f->n && f->picked == NULL; i++)
+			for (i = 0; i < f->n && !f->picking; i++)
 				f->entries[i].on = true;
 			window_dirty(w);
 			break;
@@ -1470,11 +1644,9 @@ files_key(struct window *w, const struct key *k)
 		open_item(w, at);
 	else if (k->ch == 127)
 		go_up(w);
-	else if (k->ch == 27 && f->picked != NULL)
-		window_close(w);
-	else if (k->ch == K_DELETE && f->picked == NULL)
+	else if (k->ch == K_DELETE && !f->picking)
 		trash_selected(w);
-	else if (k->ch == K_F1 + 1 && f->picked == NULL)
+	else if (k->ch == K_F1 + 1 && !f->picking)
 		files_do(w->id, F_RENAME);
 	else if (k->ch > ' ' && k->ch < 127) {
 		/* The next name that starts with this letter. */
@@ -1507,6 +1679,15 @@ files_down(struct window *w, const struct mouse *m, int item, int over)
 	}
 	f->typing = false;
 	window_dirty(w);
+	if (over >= 5 && over <= 7) {
+		if (over == 5)
+			window_close(w);
+		else if (over == 6)
+			pick_done(w);
+		else
+			field_click(&f->name, foot_button(w, 7), m->x);
+		return;
+	}
 	if (over == 1 && m->button == 1)
 		go_up(w);
 	else if (over == 2 && m->button == 1)
@@ -1527,7 +1708,7 @@ files_down(struct window *w, const struct mouse *m, int item, int over)
 	} else if (!rect_has(view(w), m->x, m->y))
 		return;
 	else if (m->button == 3) {
-		if (f->picked != NULL)
+		if (f->picking)
 			return;
 		if (item >= 0 && !f->entries[item].on)
 			select_only(w, item);
@@ -1539,11 +1720,11 @@ files_down(struct window *w, const struct mouse *m, int item, int over)
 			folder_menu(w);
 		}
 	} else if (m->button == 1 && item >= 0) {
-		if ((m->mods & MOD_CTRL) && f->picked == NULL) {
+		if ((m->mods & MOD_CTRL) && !f->picking) {
 			f->entries[item].on = !f->entries[item].on;
 			f->at = item;
 		} else if ((m->mods & MOD_SHIFT) && f->at >= 0 &&
-		    f->picked == NULL) {
+		    !f->picking) {
 			int a = f->at < item ? f->at : item;
 			int b = f->at < item ? item : f->at;
 
@@ -1551,6 +1732,7 @@ files_down(struct window *w, const struct mouse *m, int item, int over)
 				f->entries[i].on = i >= a && i <= b;
 		} else {
 			select_only(w, item);
+			pick_named(f);
 			if (m->clicks == 2)
 				open_item(w, item);
 		}
@@ -1580,6 +1762,9 @@ files_mouse(struct window *w, const struct mouse *m)
 		for (i = 0; i < PLACES && side(w) > 0; i++)
 			if (rect_has(place_rect(i), m->x, m->y))
 				over = 10 + i;
+		for (i = 5; i <= (f->pick.save ? 7 : 6) && f->picking; i++)
+			if (rect_has(foot_button(w, i), m->x, m->y))
+				over = i;
 	}
 	if (item != f->hover || over != f->over) {
 		f->hover = item;
@@ -1595,6 +1780,8 @@ files_closed(struct window *w)
 {
 	struct files *f = w->data;
 
+	if (f->picking && f->pick.done != NULL)
+		f->pick.done(f->pick.id, NULL);
 	if (f->job >= 0)
 		close(f->job);
 	forget(f->entries, f->n);
@@ -1608,7 +1795,7 @@ static const struct app files_app = {
 };
 
 static struct window *
-files_new(const char *title, void (*picked)(const char *))
+files_new(const char *title, const struct pick *pick)
 {
 	struct files *f = calloc(1, sizeof(*f));
 	struct window *w;
@@ -1616,13 +1803,23 @@ files_new(const char *title, void (*picked)(const char *))
 	if (f == NULL)
 		return NULL;
 	f->job = -1;
-	f->picked = picked;
+	if (pick != NULL) {
+		f->picking = true;
+		f->pick = *pick;
+		if (pick->endings != NULL) {
+			snprintf(f->endings, sizeof(f->endings), "%s",
+			    pick->endings);
+			f->pick.endings = f->endings;
+		}
+		if (pick->name != NULL)
+			field_set(&f->name, pick->name);
+	}
 	w = window_new(&files_app, f, title, 800, 500);
 	if (w == NULL) {
 		free(f);
 		return NULL;
 	}
-	w->min_w = 300;
+	w->min_w = pick != NULL ? 420 : 300;
 	w->min_h = 180;
 	return w;
 }
@@ -1636,11 +1833,13 @@ files_open(const char *path)
 		go(w, path != NULL ? path : "~");
 }
 
-void
-files_pick(const char *path, const char *title, void (*picked)(const char *))
+unsigned
+files_pick(const char *path, const char *title, const struct pick *pick)
 {
-	struct window *w = files_new(title, picked);
+	struct window *w = files_new(title, pick);
 
-	if (w != NULL)
-		go(w, path);
+	if (w == NULL)
+		return 0;
+	go(w, path);
+	return w->id;
 }

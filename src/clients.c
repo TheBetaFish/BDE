@@ -15,6 +15,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,12 +67,14 @@ struct remote {
 	bool blank;		/* they haven't drawn on it yet */
 	bool stale;		/* the size has changed since */
 	bool owed;		/* tell them once it's on the screen */
+	unsigned picker;	/* the window where they pick a file */
 	uint32_t asked;		/* the ping that went with "please close" */
 	int64_t ask_at;
 };
 
 static struct client *clients[MAXCLIENTS];
 static int listener = -1;
+static char last_folder[PATH_MAX];	/* where a file was picked */
 static char folder[64], path[80];
 static const struct app client_app;
 
@@ -620,6 +623,68 @@ menu_show(struct window *w, struct reader *r)
 }
 
 static void
+file_picked(unsigned id, const char *file)
+{
+	struct window *w = window_find(id);
+	struct remote *r;
+	char *slash;
+
+	if (w == NULL || w->app != &client_app)
+		return;
+	r = w->data;
+	r->picker = 0;
+	if (file == NULL)
+		file = "";
+	else {
+		snprintf(last_folder, sizeof(last_folder), "%s", file);
+		slash = strrchr(last_folder, '/');
+		slash[slash == last_folder] = '\0';
+		window_show(w);
+	}
+	send_message(r->client, WIRE_PICKED, r->id, NULL, 0, file,
+	    strlen(file));
+}
+
+static void
+pick_file(struct window *w, struct reader *r)
+{
+	struct remote *m = w->data;
+	char name[PATH_MAX], endings[128], folder[PATH_MAX], title[160];
+	bool save = number(r);
+	struct window *open;
+	char *slash;
+
+	string(r, name, sizeof(name));
+	string(r, endings, sizeof(endings));
+	if (r->bad)
+		return;
+	/* One at a time, and nobody is interrupted by it. */
+	open = m->picker != 0 ? window_find(m->picker) : NULL;
+	if (open != NULL || !window_focused(w)) {
+		if (open != NULL && window_focused(w))
+			window_show(open);
+		send_message(m->client, WIRE_PICKED, m->id, NULL, 0, "", 0);
+		return;
+	}
+	snprintf(folder, sizeof(folder), "%s", last_folder[0] != '\0' ?
+	    last_folder : home_folder());
+	slash = strrchr(name, '/');
+	if (name[0] == '/') {
+		memcpy(folder, name, slash - name);
+		folder[slash - name] = '\0';
+		if (slash == name)
+			snprintf(folder, sizeof(folder), "/");
+	}
+	snprintf(title, sizeof(title), save ? "%s: Save As" : "%s: Open",
+	    m->client->name);
+	m->picker = files_pick(folder, title, &(struct pick){ .save = save,
+	    .endings = endings, .name = slash != NULL ? slash + 1 : name,
+	    .done = file_picked, .id = w->id });
+	if (m->picker == 0)
+		file_picked(w->id, NULL);
+}
+
+static void
 copy_piece(struct client *c, struct reader *r)
 {
 	uint32_t more = number(r), n = number(r);
@@ -777,6 +842,9 @@ handle(struct client *c, const struct wire_head *head, struct reader *r)
 		break;
 	case WIRE_MENU:
 		menu_show(w, r);
+		break;
+	case WIRE_PICK:
+		pick_file(w, r);
 		break;
 	case WIRE_COPY:
 		/* The clipboard belongs to whoever is being used. */

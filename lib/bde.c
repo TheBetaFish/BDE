@@ -44,7 +44,7 @@ struct bde {
 	int fds[MOST_FDS], nfds;
 	struct bde_look look;
 	bool looked;
-	char *pasted;
+	char *pasted, *picked;
 	size_t npasted;
 	bool whole;		/* pasted was given out */
 	uint32_t *out;		/* a message being put together */
@@ -244,6 +244,7 @@ bde_disconnect(struct bde *b)
 		close(b->fds[--b->nfds]);
 	close(b->fd);
 	free(b->pasted);
+	free(b->picked);
 	free(b->out);
 	free(b);
 }
@@ -296,6 +297,12 @@ bde_least(struct bde_window *w, int width, int height)
 	put(w->b, width < 1 ? 1 : (uint32_t)width);
 	put(w->b, height < 1 ? 1 : (uint32_t)height);
 	finish(w->b, WIRE_LEAST, w->id);
+}
+
+struct bde *
+bde_of(struct bde_window *w)
+{
+	return w->b;
 }
 
 int
@@ -404,6 +411,28 @@ bde_paste(struct bde_window *w)
 {
 	begin(w->b);
 	finish(w->b, WIRE_PASTE, w->id);
+}
+
+static void
+pick(struct bde_window *w, bool save, const char *name, const char *endings)
+{
+	begin(w->b);
+	put(w->b, save);
+	put_text(w->b, name, strlen(name) < PATH_MAX ? strlen(name) : 0);
+	put_text(w->b, endings, fits(endings, 120));
+	finish(w->b, WIRE_PICK, w->id);
+}
+
+void
+bde_pick_open(struct bde_window *w, const char *endings)
+{
+	pick(w, false, "", endings);
+}
+
+void
+bde_pick_save(struct bde_window *w, const char *name, const char *endings)
+{
+	pick(w, true, name, endings);
 }
 
 /* ---- What comes from the desktop ---- */
@@ -571,6 +600,20 @@ handle(struct bde *b, const struct wire_head *head, const uint32_t *v, int n,
 		NEEDS(1);
 		e->type = BDE_CHOSEN;
 		e->command = (int)v[0];
+		return true;
+	case WIRE_PICKED:
+		NEEDS(1);
+		length = v[0];
+		if (length > (size_t)(n - 1) * 4)
+			return false;
+		p = realloc(b->picked, length + 1);
+		if (p == NULL)
+			return false;
+		b->picked = p;
+		memcpy(p, v + 1, length);
+		p[length] = '\0';
+		e->type = BDE_PICKED;
+		e->text = length > 0 ? p : NULL;
 		return true;
 	case WIRE_PASTED:
 		NEEDS(2);

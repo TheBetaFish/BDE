@@ -235,17 +235,28 @@ bar_font(void)
 	return settings.bar_size == 2 ? 15 : 14;
 }
 
+static void
+program_draw(struct surface *s, const struct program *p, int x, int y,
+    int size)
+{
+	if (p->icon == ICON_APP)
+		picture_icon(s, program_icon(p->name), p->name, x, y, size);
+	else
+		icon_draw(s, p->icon, x, y, size);
+}
+
 /* Where everything on the bar goes; both for drawing and for the mouse. */
+static const struct program *pinned[24];
+
 static void
 bar_layout(void)
 {
-	int h = bar_size(), icon = h + 2, x = h + 18, n = 0, i, pins = 0;
+	int h = bar_size(), icon = h + 2, x = h + 18, n = 0, i, pins;
 	int clock = text_width(clock_text, bar_font(), TEXT_BOLD) + 24;
 	int room, each, most = settings.bar_names ? 176 : icon;
 
 	slots[n++] = (struct slot){ PART_START, 0, { 0, 0, x, h } };
-	for (i = 0; i < nprograms; i++)
-		pins += settings.pins >> i & 1;
+	pins = programs_pinned(pinned, 24);
 	room = screen->w - x - clock - pins * icon - 16;
 	each = nwindows > 0 ? room / nwindows : most;
 	each = each > most ? most : each;
@@ -257,12 +268,9 @@ bar_layout(void)
 		if (i > x && i + all < screen->w - clock)
 			x = i;
 	}
-	for (i = 0; i < nprograms; i++)
-		if (settings.pins >> i & 1) {
-			slots[n++] = (struct slot){ PART_PIN, i, { x + 1, 4,
-			    icon - 2, h - 8 } };
-			x += icon;
-		}
+	for (i = 0; i < pins; i++, x += icon)
+		slots[n++] = (struct slot){ PART_PIN, i, { x + 1, 4, icon - 2,
+		    h - 8 } };
 	if (pins > 0)
 		x += 10;
 	for (i = 0; i < nwindows; i++, x += each)
@@ -321,6 +329,7 @@ shell_resized(void)
 void
 shell_start(void)
 {
+	programs_load();
 	logo_menu = surface_scaled(logo, 62, 42);
 	if (logo_menu == NULL)
 		die("no memory");
@@ -377,8 +386,8 @@ bar_paint(void)
 			if (hot)
 				round_fill(s, r, round, round, 0x70ffffff,
 				    0x40ffffff);
-			icon_draw(s, programs[p->index].icon, r.x + (r.w -
-			    icon) / 2, r.y + (r.h - icon) / 2, icon);
+			program_draw(s, pinned[p->index], r.x + (r.w - icon) /
+			    2, r.y + (r.h - icon) / 2, icon);
 		} else if (p->part == PART_CLOCK) {
 			int y = (h + 10) / 2;
 
@@ -758,11 +767,7 @@ menu_paint(struct surface *s)
 			round_fill(s, (struct rect){ r.x + 6, r.y + 4, 26,
 			    26 }, 5, 5, 0xd0ffffff, 0xd0ffffff);
 		}
-		if (p->icon == ICON_APP)
-			picture_icon(s, program_icon(p->name), p->name, r.x +
-			    8, r.y + 6, 22);
-		else
-			icon_draw(s, p->icon, r.x + 8, r.y + 6, 22);
+		program_draw(s, p, r.x + 8, r.y + 6, 22);
 		text_fit(s, r.x + 44, r.y + 22, r.w - 52, p->name, 15, 0, on ?
 		    0xffffffff : theme.ink);
 	}
@@ -826,7 +831,7 @@ menu_start(const struct program *p)
 {
 	overlay_hide(MENU);
 	bar_changed();
-	program_run(p);
+	program_run(p, NULL);
 }
 
 static void
@@ -893,29 +898,33 @@ menu_key(const struct key *k)
 
 enum { PIN_OPEN = 1000, PIN_TOGGLE };
 
+static const struct program *pin_about;
+
 static void
-pin_do(unsigned index, int cmd)
+pin_do(unsigned id, int cmd)
 {
+	(void)id;
 	if (cmd == PIN_OPEN)
-		programs[index].open();
+		program_run(pin_about, NULL);
 	else {
-		settings.pins ^= 1 << index;
+		program_pin(pin_about);
 		desk_settings();
 	}
 }
 
 static void
-pin_menu(int index)
+pin_menu(const struct program *p)
 {
-	bool on = settings.pins >> index & 1;
 	struct item items[] = {
-		{ programs[index].icon, "Open", NULL, PIN_OPEN, false, false },
+		{ p->icon == ICON_APP ? ICON_NONE : p->icon, "Open", NULL,
+		    PIN_OPEN, false, false },
 		{ 0 },
-		{ ICON_NONE, on ? "Remove From Bar" : "Keep in Bar", NULL,
-		    PIN_TOGGLE, false, false },
+		{ ICON_NONE, program_pinned(p) ? "Remove From Bar" :
+		    "Keep in Bar", NULL, PIN_TOGGLE, false, false },
 	};
 
-	popup_open(items, 3, pin_do, index);
+	pin_about = p;
+	popup_open(items, 3, pin_do, 0);
 }
 
 /* ---- The menus of the desktop and the bar ---- */
@@ -1234,7 +1243,7 @@ tip_show(void)
 
 	if (over.part == PART_PIN)
 		snprintf(tip_text, sizeof(tip_text), "%s",
-		    programs[over.index].name);
+		    pinned[over.index]->name);
 	else if (over.part == PART_TASK && over.index < nwindows)
 		snprintf(tip_text, sizeof(tip_text), "%s",
 		    tasks[over.index]->title);
@@ -1504,9 +1513,9 @@ shell_press(int button)
 		break;
 	case PART_PIN:
 		if (button == 3)
-			pin_menu(at.index);
+			pin_menu(pinned[at.index]);
 		else
-			programs[at.index].open();
+			program_run(pinned[at.index], NULL);
 		break;
 	case PART_TASK:
 		w = tasks[at.index];
@@ -1549,8 +1558,8 @@ shell_release(int button)
 		else if (on_row && button == 3) {
 			const struct program *p = menu.found[menu.hover];
 
-			if (p >= programs && p < programs + nprograms)
-				pin_menu((int)(p - programs));
+			if (p < others || p >= others + OTHERS)
+				pin_menu(p);
 		} else if (on_row)
 			menu_start(menu.found[menu.hover]);
 		return true;

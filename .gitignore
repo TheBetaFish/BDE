@@ -3,5 +3,6 @@ bryair-desktop
 *.a
 apps/bde-clock
 apps/bde-snake
+apps/bde-tasks
 apps/hello
 tests/probe

@@ -90,7 +90,7 @@ settings_reset(void)
 
 	for (i = 0; i < OPTIONS; i++)
 		*value_of(&options[i]) = options[i].usual;
-	settings.picture[0] = '\0';
+	settings.picture[0] = settings.apps[0] = '\0';
 }
 
 void
@@ -112,6 +112,9 @@ settings_load(void)
 			if (strcmp(row, "picture") == 0)
 				snprintf(settings.picture,
 				    sizeof(settings.picture), "%s", value);
+			if (strcmp(row, "apps") == 0)
+				snprintf(settings.apps,
+				    sizeof(settings.apps), "%s", value);
 			for (i = 0; i < OPTIONS; i++) {
 				long v;
 				char *end;
@@ -170,6 +173,7 @@ settings_save(void)
 		fprintf(f, "%s=%d\n", options[i].name, *value_of(&options[i]));
 	if (strchr(settings.picture, '\n') == NULL)
 		fprintf(f, "picture=%s\n", settings.picture);
+	fprintf(f, "apps=%s\n", settings.apps);
 	ok = !ferror(f);
 	if (fclose(f) != 0 || !ok || rename(new, path) < 0) {
 		fprintf(stderr, "bryair-desktop: can't save the settings: "

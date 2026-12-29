@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-enum { WIRE_VERSION = 1, WIRE_MOST = 65532, WIRE_PIECE = 32768 };
+enum { WIRE_VERSION = 2, WIRE_MOST = 65532, WIRE_PIECE = 32768 };
 
 /* Every message begins with this. Its size counts these 8 bytes too, and is a
  * multiple of 4. */
@@ -30,6 +30,7 @@ enum {
 	WIRE_NOTICE,		/* text */
 	WIRE_COPY,		/* more, text */
 	WIRE_PASTE,
+	WIRE_PICK,		/* save, name, endings */
 };
 
 /* From the desktop */
@@ -49,6 +50,7 @@ enum {
 	WIRE_CHOSEN,		/* number */
 	WIRE_PASTED,		/* more, text */
 	WIRE_ERROR,		/* text */
+	WIRE_PICKED,		/* path */
 };
 
 enum { WIRE_FIXED = 1 };				/* OPEN's flags */

@@ -14,8 +14,9 @@ HDRS	= src/clients.h src/programs.h lib/bde-wire.h src/desk.h src/gfx.h src/keys
 
 # What apps need: the protocol, drawing and letters
 LIBS	= lib/libbde.a
-APPS	= apps/bde-clock apps/bde-snake
-APPDATA	= apps/clock.app apps/clock.png apps/snake.app apps/snake.png
+APPS	= apps/bde-clock apps/bde-snake apps/bde-tasks
+APPDATA	= apps/clock.app apps/clock.png apps/snake.app apps/snake.png \
+	  apps/tasks.app apps/tasks.png
 APPFLAGS = -std=c11 -D_GNU_SOURCE -Ilib $(WARN) $(CFLAGS)
 
 all: bryair-desktop $(LIBS) $(APPS)
@@ -23,18 +24,22 @@ all: bryair-desktop $(LIBS) $(APPS)
 bryair-desktop: $(SRCS) $(HDRS) data/logo.png
 	$(CC) $(FLAGS) $(LDFLAGS) -o $@ $(SRCS) -lm -lpthread
 
-lib/libbde.a: lib/bde.c lib/draw.c lib/bde.h lib/bde-wire.h src/gfx.c \
+lib/libbde.a: lib/bde.c lib/draw.c lib/ui.c lib/bde.h lib/bde-wire.h src/gfx.c \
     src/font.c src/gfx.h
 	$(CC) $(APPFLAGS) -c -o lib/bde.o lib/bde.c
 	$(CC) $(APPFLAGS) -c -o lib/draw.o lib/draw.c
+	$(CC) $(APPFLAGS) -c -o lib/ui.o lib/ui.c
 	rm -f $@
-	$(AR) rcs $@ lib/bde.o lib/draw.o
+	$(AR) rcs $@ lib/bde.o lib/draw.o lib/ui.o
 
 apps/bde-clock: apps/clock.c $(LIBS)
 	$(CC) $(APPFLAGS) $(LDFLAGS) -o $@ apps/clock.c $(LIBS) -lm
 
 apps/bde-snake: apps/snake.c $(LIBS)
 	$(CC) $(APPFLAGS) $(LDFLAGS) -o $@ apps/snake.c $(LIBS) -lm
+
+apps/bde-tasks: apps/tasks.c $(LIBS)
+	$(CC) $(APPFLAGS) $(LDFLAGS) -o $@ apps/tasks.c $(LIBS) -lm
 
 apps/hello: apps/hello.c $(LIBS)
 	$(CC) $(APPFLAGS) $(LDFLAGS) -o $@ apps/hello.c $(LIBS) -lm
@@ -55,7 +60,7 @@ install: all
 	install -m 644 $(APPDATA) $(DESTDIR)$(PREFIX)/share/bde/apps/
 
 clean:
-	rm -f bryair-desktop $(LIBS) lib/bde.o lib/draw.o $(APPS) apps/hello \
+	rm -f bryair-desktop $(LIBS) lib/bde.o lib/draw.o lib/ui.o $(APPS) apps/hello \
 	    tests/probe
 
 .PHONY: all check install clean

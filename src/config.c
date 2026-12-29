@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "look.h"
+#include "programs.h"
 #include "wall.h"
 
 enum { SIDE = 176, THUMB_W = 158, THUMB_H = 99, PAGES = 6 };
@@ -72,8 +73,11 @@ thumbs_update(struct config *c)
 }
 
 static void
-picked(const char *path)
+picked(unsigned id, const char *path)
 {
+	(void)id;
+	if (path == NULL)
+		return;
 	snprintf(settings.picture, sizeof(settings.picture), "%s", path);
 	settings.wallpaper = WALL_PICTURE;
 	desk_settings();
@@ -90,7 +94,8 @@ choose_picture(void)
 		pictures_folder(folder, sizeof(folder));
 	else
 		*slash = '\0';
-	files_pick(folder, "Choose a Picture", picked);
+	files_pick(folder, "Choose a Picture", &(struct pick){ .done =
+	    picked });
 }
 
 static bool
@@ -257,8 +262,9 @@ page_bar(struct ui *u)
 	static const char *const looks[] = { "Steel", "Glass", "Plain" };
 	static const char *const sides[] = { "Left", "Middle" };
 	static const char *const hours[] = { "12 hours", "24 hours" };
+	const struct program *apps[32];
 	bool changed = false;
-	int i;
+	int i, n;
 
 	ui_heading(u, "Bar");
 	changed |= ui_choice(u, "Place", places, 2, &settings.bar_top);
@@ -276,6 +282,15 @@ page_bar(struct ui *u)
 
 		if (ui_switch(u, programs[i].name, &on)) {
 			settings.pins ^= 1 << i;
+			changed = true;
+		}
+	}
+	n = programs_installed(apps, 32);
+	for (i = 0; i < n; i++) {
+		int on = program_pinned(apps[i]);
+
+		if (ui_switch(u, apps[i]->name, &on)) {
+			program_pin(apps[i]);
 			changed = true;
 		}
 	}

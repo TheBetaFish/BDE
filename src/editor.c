@@ -442,42 +442,22 @@ save(struct window *w)
 		window_kill(w);
 }
 
-static char wanted[PATH_MAX];	/* the name that's taken already */
-
 static void
-save_over(unsigned id, const char *about)
-{
-	struct window *w = window_find(id);
-
-	(void)about;
-	if (w == NULL)
-		return;
-	memcpy(((struct editor *)w->data)->path, wanted, sizeof(wanted));
-	save(w);
-}
-
-static void
-save_named(unsigned id, const char *name)
+save_named(unsigned id, const char *path)
 {
 	struct window *w = window_find(id);
 	struct editor *e;
-	struct stat st;
 
 	if (w == NULL)
 		return;
 	e = w->data;
-	if (name[0] == '~' && name[1] == '/')
-		snprintf(wanted, sizeof(wanted), "%s%s", home_folder(),
-		    name + 1);
-	else if (name[0] == '/')
-		snprintf(wanted, sizeof(wanted), "%s", name);
-	else
-		snprintf(wanted, sizeof(wanted), "%s/%s", home_folder(), name);
-	if (strcmp(wanted, e->path) != 0 && stat(wanted, &st) == 0)
-		ask_for("There's such a file already. Replace it?", "Replace",
-		    save_over, id, NULL);
-	else
-		save_over(id, NULL);
+	if (path == NULL) {
+		e->closing = false;
+		return;
+	}
+	snprintf(e->path, sizeof(e->path), "%s", path);
+	window_show(w);
+	save(w);
 }
 
 static void
@@ -485,8 +465,14 @@ save_as(struct window *w)
 {
 	struct editor *e = w->data;
 
-	prompt_open("Save as:", e->path[0] != '\0' ? short_path(e->path) :
-	    "~/Notes.txt", "Save", save_named, w->id);
+	char folder[PATH_MAX];
+
+	snprintf(folder, sizeof(folder), "%.*s", e->path[0] != '\0' ?
+	    (int)(base_name(e->path) - e->path) : PATH_MAX - 1,
+	    e->path[0] != '\0' ? e->path : home_folder());
+	files_pick(folder, "Save As", &(struct pick){ .save = true, .endings =
+	    "", .name = e->path[0] != '\0' ? base_name(e->path) :
+	    "Notes.txt", .done = save_named, .id = w->id });
 }
 
 /* ---- Moving, finding ---- */
@@ -554,11 +540,20 @@ copy(struct editor *e)
 }
 
 enum { E_CUT, E_COPY, E_PASTE, E_ALL, E_UNDO, E_REDO, E_SAVE, E_SAVE_AS,
-	E_FIND };
+	E_FIND, E_OPEN };
+
+static void
+open_picked(unsigned id, const char *path)
+{
+	(void)id;
+	if (path != NULL)
+		editor_open(path);
+}
 
 static void
 editor_do(unsigned id, int cmd)
 {
+	char folder[PATH_MAX];
 	struct window *w = window_find(id);
 	struct editor *e;
 
@@ -589,6 +584,13 @@ editor_do(unsigned id, int cmd)
 		break;
 	case E_SAVE_AS:
 		save_as(w);
+		break;
+	case E_OPEN:
+		snprintf(folder, sizeof(folder), "%.*s", e->path[0] != '\0' ?
+		    (int)(base_name(e->path) - e->path) : PATH_MAX - 1,
+		    e->path[0] != '\0' ? e->path : home_folder());
+		files_pick(folder, "Open a Text", &(struct pick){ .endings =
+		    "", .done = open_picked });
 		break;
 	case E_FIND:
 		e->finding = !e->finding;
@@ -649,7 +651,7 @@ head_do(struct window *w, struct surface *s, const struct mouse *m)
 	static const struct {
 		const char *name;
 		int cmd, w;
-	} buttons[] = { { "Save", E_SAVE, 58 }, { "Save As", E_SAVE_AS, 74 },
+	} buttons[] = { { "Open", E_OPEN, 58 }, { "Save", E_SAVE, 58 }, { "Save As", E_SAVE_AS, 74 },
 	    { "Undo", E_UNDO, 58 }, { "Redo", E_REDO, 58 },
 	    { "Find", E_FIND, 54 } };
 	struct editor *e = w->data;
@@ -657,9 +659,9 @@ head_do(struct window *w, struct surface *s, const struct mouse *m)
 
 	e->ui.w = w;
 	ui_begin(&e->ui, s, m, 0, 0, w->w);
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < 6; i++) {
 		if (ui_button(&e->ui, (struct rect){ x, 6, buttons[i].w, 27 },
-		    buttons[i].name, i == 0 && e->done != e->saved))
+		    buttons[i].name, i == 1 && e->done != e->saved))
 			cmd = buttons[i].cmd;
 		x += buttons[i].w + 6;
 	}
@@ -757,6 +759,10 @@ editor_key(struct window *w, const struct key *k)
 	page = text_rect(w).h / h - 1;
 	if (ctrl && k->plain == 's') {
 		editor_do(w->id, shift ? E_SAVE_AS : E_SAVE);
+		return;
+	}
+	if (ctrl && k->plain == 'o') {
+		editor_do(w->id, E_OPEN);
 		return;
 	}
 	if ((ctrl && k->plain == 'f') || (k->ch == 27 && e->finding)) {
@@ -1043,7 +1049,7 @@ editor_open(const char *path)
 		free(e);
 		return;
 	}
-	w->min_w = 340;
+	w->min_w = 430;
 	w->min_h = 180;
 	measure(w);
 	title(w);

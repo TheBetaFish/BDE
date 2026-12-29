@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "programs.h"
+#include "settings.h"
 
 enum { MOST = 256 };
 
@@ -19,7 +20,7 @@ struct installed {
 	char file[PATH_MAX];
 	struct timespec changed;
 	bool here;
-	char name[64], words[128], run[256];
+	char name[64], words[128], run[256], opens[128];
 	struct surface *pic;
 };
 
@@ -101,6 +102,8 @@ load(const char *file, const struct stat *st)
 				snprintf(a->run, sizeof(a->run), "%s", is);
 			else if (strcmp(row, "words") == 0)
 				snprintf(a->words, sizeof(a->words), "%s", is);
+			else if (strcmp(row, "opens") == 0)
+				snprintf(a->opens, sizeof(a->opens), "%s", is);
 			else if (strcmp(row, "icon") == 0)
 				snprintf(icon, sizeof(icon), "%s", is);
 		}
@@ -195,8 +198,92 @@ program_icon(const char *name)
 	return NULL;
 }
 
+int
+programs_for(const char *file, const struct program **found, int room)
+{
+	int i, n = 0;
+
+	for (i = 0; i < nlist && n < room; i++)
+		if (list[i]->here && list[i]->opens[0] != '\0' &&
+		    has_ending(file, list[i]->opens))
+			found[n++] = &list[i]->p;
+	return n;
+}
+
+/* Where its name is in the list of those in the bar */
+static char *
+pin_find(const char *name)
+{
+	size_t n = strlen(name);
+	char *s = settings.apps;
+
+	while (*s != '\0') {
+		if (strncmp(s, name, n) == 0 && s[n] == ';')
+			return s;
+		s += strcspn(s, ";");
+		s += *s == ';';
+	}
+	return NULL;
+}
+
+bool
+program_pinned(const struct program *p)
+{
+	int i;
+
+	for (i = 0; i < nprograms; i++)
+		if (p == &programs[i])
+			return settings.pins >> i & 1;
+	return pin_find(p->name) != NULL;
+}
+
 void
-program_run(const struct program *p)
+program_pin(const struct program *p)
+{
+	size_t used = strlen(settings.apps), n = strlen(p->name) + 1;
+	char *at;
+	int i;
+
+	for (i = 0; i < nprograms; i++)
+		if (p == &programs[i]) {
+			settings.pins ^= 1 << i;
+			return;
+		}
+	at = pin_find(p->name);
+	if (at != NULL)
+		memmove(at, at + n, strlen(at + n) + 1);
+	else if (strchr(p->name, ';') == NULL && used + n <
+	    sizeof(settings.apps))
+		snprintf(settings.apps + used, sizeof(settings.apps) - used,
+		    "%s;", p->name);
+}
+
+int
+programs_pinned(const struct program **found, int room)
+{
+	const char *s = settings.apps;
+	int i, n = 0;
+
+	for (i = 0; i < nprograms && n < room; i++)
+		if (settings.pins >> i & 1)
+			found[n++] = &programs[i];
+	/* In the order that they were put there. */
+	while (*s != '\0' && n < room) {
+		size_t length = strcspn(s, ";");
+
+		for (i = 0; i < nlist; i++)
+			if (list[i]->here && strlen(list[i]->name) == length &&
+			    strncmp(list[i]->name, s, length) == 0) {
+				found[n++] = &list[i]->p;
+				break;
+			}
+		s += length + (s[length] == ';');
+	}
+	return n;
+}
+
+void
+program_run(const struct program *p, const char *file)
 {
 	const struct installed *a = (const struct installed *)p;
 	const char *slash = strrchr(a->file, '/');
@@ -208,12 +295,14 @@ program_run(const struct program *p)
 		return;
 	}
 	snprintf(words, sizeof(words), "%s", a->run);
-	for (s = strtok(words, " "); s != NULL && n < 31; s = strtok(NULL,
+	for (s = strtok(words, " "); s != NULL && n < 30; s = strtok(NULL,
 	    " "))
 		argv[n++] = s;
-	argv[n] = NULL;
 	if (n == 0)
 		return;
+	if (file != NULL)
+		argv[n++] = (char *)file;
+	argv[n] = NULL;
 	/* What's next to the file comes before what's installed. */
 	if (strchr(argv[0], '/') == NULL) {
 		snprintf(near, sizeof(near), "%.*s/%s", (int)(slash - a->file),

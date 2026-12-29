@@ -47,6 +47,7 @@ enum bde_type {
 	BDE_CHOSEN,		/* from a menu: command says what */
 	BDE_PASTED,		/* text is what bde_paste asked for */
 	BDE_LOOK,		/* the colors are others; it's drawn anyway */
+	BDE_PICKED,		/* text is the file's path, or NULL for none */
 };
 
 struct bde_event {
@@ -97,6 +98,7 @@ enum { BDE_FIXED = 1 };
 struct bde_window *bde_open(struct bde *b, const char *title, int w, int h,
     unsigned flags);
 void bde_close(struct bde_window *w);
+struct bde *bde_of(struct bde_window *w);	/* its connection */
 void bde_title(struct bde_window *w, const char *title);
 void bde_least(struct bde_window *w, int width, int height);
 int bde_width(struct bde_window *w);
@@ -132,6 +134,13 @@ void bde_notice(struct bde *b, const char *text);
 void bde_copy(struct bde_window *w, const char *text);
 void bde_paste(struct bde_window *w);	/* BDE_PASTED has the answer */
 
+/* Let the user pick a file; BDE_PICKED has the answer. The endings are like
+ * "txt md", or "" for any file. The name is what's suggested, with a path or
+ * without. If there is such a file, the user is asked before BDE_PICKED. */
+void bde_pick_open(struct bde_window *w, const char *endings);
+void bde_pick_save(struct bde_window *w, const char *name,
+    const char *endings);
+
 /* The colors that the user picked. */
 struct bde_look {
 	uint32_t dark;		/* 1 if it's dark on the whole */
@@ -161,6 +170,54 @@ int bde_text(struct bde_image *s, int x, int y, const char *text, int size,
 int bde_text_width(const char *text, int size, int style);
 void bde_button(struct bde_image *s, const struct bde_look *look, int x, int y,
     int w, int h, const char *label, bool hover, bool main);
+
+/* ---- Buttons, fields and lists ----
+ *
+ *	struct bde_ui *u = bde_ui_new(w);
+ *
+ *	while (bde_next(b, &e, -1)) {
+ *		if (bde_ui_begin(u, &e)) {
+ *			bde_ui_field(u, 10, 10, 200, name, sizeof(name), "Name");
+ *			if (bde_ui_button(u, 220, 10, 80, "Say Hello"))
+ *				bde_notice(b, name);
+ *			bde_ui_end(u);
+ *		}
+ *		...
+ *
+ * The same calls draw a thing and tell what was done with it. They're made for
+ * each event that matters, in the same order. Between begin and end, draw only
+ * on bde_ui_image: it's NULL, which draws nothing, when an event is handled.
+ * What a call changes, or shows a value of, is told apart by its address, so
+ * that has to stay the same. The background is drawn by bde_ui_begin. */
+struct bde_ui;
+struct bde_ui *bde_ui_new(struct bde_window *w);
+void bde_ui_free(struct bde_ui *u);
+bool bde_ui_begin(struct bde_ui *u, const struct bde_event *e);
+void bde_ui_end(struct bde_ui *u);
+struct bde_image *bde_ui_image(struct bde_ui *u);
+
+/* Fields and lists can say several of these at once. */
+enum { BDE_UI_CHANGED = 1, BDE_UI_ENTER = 2, BDE_UI_MARKED = 4 };
+enum { BDE_UI_HIGH = 30, BDE_UI_ROW = 28 };	/* a button's and a row's height */
+
+void bde_ui_label(struct bde_ui *u, int x, int y, int w, const char *text,
+    int size, int style, uint32_t color);	/* cut off at the end if long */
+bool bde_ui_button(struct bde_ui *u, int x, int y, int w, const char *label);
+bool bde_ui_main(struct bde_ui *u, int x, int y, int w, const char *label);
+bool bde_ui_check(struct bde_ui *u, int x, int y, const char *label,
+    bool *on);
+bool bde_ui_slider(struct bde_ui *u, int x, int y, int w, float *at);	/* 0-1 */
+/* Changed; or Enter was pressed. The hint shows while it's empty. */
+int bde_ui_field(struct bde_ui *u, int x, int y, int w, char *text,
+    size_t room, const char *hint);
+/* Changed means another one is selected; Enter also stands for a double click;
+ * and marked for a click on the box of the one that's selected. */
+struct bde_row {
+	const char *text, *more;	/* more is at the right, or NULL */
+	int box;			/* 0 none, 1 empty, 2 checked */
+};
+int bde_ui_list(struct bde_ui *u, int x, int y, int w, int h,
+    const struct bde_row *rows, int n, int *selected);
 
 #ifdef __cplusplus
 }

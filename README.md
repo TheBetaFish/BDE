@@ -12,12 +12,13 @@ processor draws everything, and all of the following is this project's own code:
 - the bar, a menu with search, and menus on the right mouse button that fit what
   was clicked: the background, a title, the bar, a file, a text
 - eight backgrounds, drawn to fit any screen, or a PNG or JPEG of your own
-- the typeface, made of pen strokes, so it's sharp at every size
+- the typeface, made of pen strokes, so it's sharp at every size, with the
+  letters of the languages written in Latin, Greek and Cyrillic
 - the apps: a terminal that programs treat as an xterm, Files with a trash, a
   text editor, Paint, a picture viewer, a calculator, a system monitor, Mines
   and the settings
 - a display protocol, so that any other program can open windows here too, with a
-  small C library for it, and a clock and a snake game that use it
+  small C library for it, and a clock, a task list and a snake game that use it
 
 It's at an early stage. See "What's missing" below.
 
@@ -67,7 +68,7 @@ picture. It begins anew at every start.
 | Ctrl+Shift+plus, Ctrl+minus | bigger and smaller letters in the terminal |
 | F2, Delete, Ctrl+X, C, V | rename, trash, cut, copy, paste in Files |
 | Ctrl+L, Ctrl+H | type a path, show hidden files |
-| Ctrl+S, Z, Y, F | save, undo, redo, find in the text editor |
+| Ctrl+O, S, Z, Y, F | open, save, undo, redo, find in the text editor |
 | Ctrl+Alt+F1 to F10 | the other consoles (on bryairBSD) |
 
 When it runs in a window on Linux, the desktop around it may keep some of
@@ -105,7 +106,8 @@ Build it, and start it from the desktop's terminal:
     cc -Ilib -o myapp myapp.c lib/libbde.a -lm && ./myapp
 
 `apps/hello.c` has a button, too. `apps/clock.c` and `apps/snake.c` show
-animations, menus and keys. For the menu to find an app, it needs a small `.app`
+animations, menus and keys. `apps/tasks.c` is made of the library's buttons,
+fields and lists, and lets the user pick files. For the menu to find an app, it needs a small `.app`
 file; [PROTOCOL.md](PROTOCOL.md) describes that, and the protocol itself, for
 those who want to use another language.
 
@@ -117,10 +119,10 @@ the keys and the mouse for its own windows, and can't see what's in others.
 - Programs made for X or Wayland, like Firefox, don't know this protocol. They
   need something in between, which doesn't exist yet.
 - running it as a normal user, and a login screen
-- keyboard layouts other than US, and typing accents
+- keyboard layouts other than US, and typing accents (they can be pasted)
 - touchpads that report fingers, more than one screen, changing the resolution
 - sound, network settings, a web browser
-- letters outside of ASCII, apart from a few signs, show as a box
+- the letters of Chinese, Arabic and many others, and emoji, show as a box
 
 ## How it's put together
 

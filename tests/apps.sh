@@ -10,10 +10,14 @@ cat >"$dir/home/.local/share/bde/apps/probe.app" <<END
 name=Zebra
 run=$dir/start
 words=stripes
+opens=zeb
 END
+echo text >"$dir/home/one.txt"
+echo other >"$dir/home/two.dat"
+echo mine >"$dir/home/three.zeb"
 cat >"$dir/start" <<END
 #!/bin/sh
-exec $here/probe >$dir/log
+exec $here/probe "\$@" >>$dir/log
 END
 for how in crash hang; do
 	printf '#!/bin/sh\necho $$ >%s/%s.pid\nexec %s/probe %s\n' "$dir" \
@@ -48,6 +52,30 @@ wait 200
 click 640 380
 wheel 2
 wait 100
+# Picking files. Only the text can be seen, so it's the first one.
+type o
+wait 500
+key down
+key enter
+wait 300
+type o
+wait 500
+key esc
+wait 300
+type s
+wait 500
+key ctrl+a
+type ~/fresh
+key enter
+wait 300
+type s
+wait 500
+key ctrl+a
+type ~/one.txt
+key enter
+wait 400
+key enter
+wait 300
 # The size, and the focus
 key super+up
 wait 700
@@ -57,6 +85,40 @@ key super+q
 wait 400
 key super+q
 wait 500
+# Files starts the app that opens these
+key super+e
+wait 400
+type th
+wait 100
+key enter
+wait 700
+key super+q
+wait 300
+key super+q
+wait 300
+# A task, and another that's done
+key super
+type tasks
+key enter
+wait 600
+type Eat
+key enter
+type Sleep
+key enter
+key tab
+key tab
+key end
+key space
+wait 300
+# It stays in the bar
+key super
+type zebra
+click 100 273 3
+wait 200
+key down
+key down
+key enter
+wait 700
 END
 cat >"$dir/script2" <<END
 wait 100
@@ -99,7 +161,8 @@ has() { grep -c -x -e "$1" "$dir/log"; }
 # The color at a place in the window
 color() { tail -c +$((17 + (300 * 1280 + 500) * 3)) "$1" | head -c 3 |
     od -An -tx1 | tr -d ' '; }
-check "an app starts from the menu" 1 "$(has 'size 300x200')"
+check "an app starts from the menu, and from Files" 2 \
+    "$(has 'size 300x200')"
 check "what it draws is on the screen" 00ff00 "$(color "$dir/green")"
 check "it gets the focus" "focus 1" "$(grep focus "$dir/log" | head -1)"
 check "it copies and pastes" 1 "$(has 'pasted from ü the app')"
@@ -110,10 +173,17 @@ check "special keys" 1 "$(has 'key 200001 200001 0')"
 check "its menu" 1 "$(has 'chosen 22')"
 check "the mouse" 1 "$(grep -c '^mouse .* 1$' "$dir/log")"
 check "the wheel" 1 "$(has 'wheel 2')"
-check "it gets another size" 2 "$(grep -c '^size' "$dir/log")"
-check "it loses the focus" 1 "$(has 'focus 0')"
-check "it's asked to close" "asked to close end" \
-    "$(tail -2 "$dir/log" | xargs)"
+check "it gets another size" 1 "$(has 'size 1278x[0-9]*')"
+check "it loses the focus" 5 "$(has 'focus 0')"
+check "it's asked to close" 2 "$(has "asked to close")"
+check "a file is picked, and one to replace" 2 "$(has "picked $dir/home/one.txt")"
+check "or none" 1 "$(has 'picked nothing')"
+check "or a new one, with an ending" 1 "$(has "picked $dir/home/fresh.txt")"
+check "Files opens a file with it" 1 "$(has "opened $dir/home/three.zeb")"
+check "tasks are saved" "[ ] Eat [x] Sleep" \
+    "$(xargs <"$dir/home/.local/share/bde/tasks.tasks")"
+check "an app is kept in the bar" "apps=Zebra;" \
+    "$(grep ^apps= "$dir/home/.config/bryair-desktop/settings")"
 check "the desktop ends cleanly" "0 0" "$status1 $status2"
 check "nonsense doesn't disturb it" fine "$(cat "$dir/fine")"
 check "nor an app that hangs or crashes" "still here" "$(cat "$dir/here")"

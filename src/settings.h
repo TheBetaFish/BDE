@@ -23,6 +23,7 @@ struct settings {
 	int term_size, term_colors, term_cursor;
 	int files_grid, files_hidden, files_sort, files_reverse;
 	char picture[PATH_MAX];
+	char apps[512];		/* kept in the bar, with ; after each */
 };
 extern struct settings settings;
 

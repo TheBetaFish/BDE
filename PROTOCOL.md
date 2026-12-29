@@ -5,7 +5,7 @@ which does all of it for you. This file is for those who want to do it
 themselves, in another language for instance. It needs a Unix socket, shared
 memory, and nothing else. Like the rest, it's under the 0BSD license.
 
-This is version 1.
+This is version 2. New in it are `PICK` and `PICKED`.
 
 ## The idea
 
@@ -51,7 +51,7 @@ that you didn't expect. Later versions may add both.
 
 | | Name | Values | |
 |---|---|---|---|
-| 1 | `HELLO` | version, *name* | The first message. The version is 1. The name is what the user sees, up to 63 bytes. If it's the name in an `.app` file, windows get that icon. |
+| 1 | `HELLO` | version, *name* | The first message. The version is the one that the app was made for. The name is what the user sees, up to 63 bytes. If it's the name in an `.app` file, windows get that icon. |
 | 2 | `PONG` | number | The answer to `PING`, with its number. |
 | 3 | `OPEN` | width, height, flags, *title* | A new window. The size is that of the app's part. Flag 1: the user can't change the size. |
 | 4 | `CLOSE` | | |
@@ -63,6 +63,7 @@ that you didn't expect. Later versions may add both.
 | 10 | `NOTICE` | *text* | Shows for a moment. |
 | 11 | `COPY` | more, *text* | To the clipboard. A long text goes in pieces, with a more of 1 for all but the last. Only the window in use can do this. |
 | 12 | `PASTE` | | Asks for the clipboard. The answer is `PASTED`; it's empty for windows that aren't in use. |
+| 13 | `PICK` | save, *name*, *endings* | Lets the user pick a file. Save is 0 to open one, 1 for a place to save to. The name is what's suggested, with a path or without. The endings are like `txt md`, or empty for any. The answer is `PICKED`. Only the window in use can do this. |
 
 ### From the desktop
 
@@ -81,6 +82,7 @@ that you didn't expect. Later versions may add both.
 | 111 | `CHOSEN` | number | From the menu. Nothing comes if the user didn't choose. |
 | 112 | `PASTED` | more, *text* | In pieces if it's long, like `COPY`. |
 | 113 | `ERROR` | *text* | What you did wrong. It's the last message. |
+| 114 | `PICKED` | *path* | The file, or nothing if the user picked none. When saving, the user has agreed to replace what's there. |
 
 ## Drawing
 
@@ -148,9 +150,11 @@ So that the menu finds an app, put a file whose name ends in `.app` into
     run=bde-snake
     icon=snake.png
     words=game play worm
+    opens=snake
 
 `run` is a program and what it's given, with spaces between; there are no
 quotes. Without a `/` it's looked for next to the file first, then where
 programs are. `icon` is a PNG or JPEG next to the file, 64 by 64 or so; without
 one, the app gets its first letter. `words` are others that the search finds
-it by.
+it by. `opens` are the endings of files that the app can open. When the user opens
+one, the app is started with its path after everything in `run`.
