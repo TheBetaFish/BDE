@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "programs.h"
 #include "shell.h"
 #include "wall.h"
 
@@ -45,27 +46,28 @@ static void set_terminal(void) { settings_open(PAGE_TERMINAL); }
 static void
 power_off(void)
 {
-	if (desk_may_end())
-		run((char *const[]){ "/sbin/shutdown", "-p", "now", NULL });
+	run((char *const[]){ "/sbin/shutdown", "-p", "now", NULL });
 }
 
 static void
 restart(void)
 {
-	if (desk_may_end())
-		run((char *const[]){ "/sbin/shutdown", "-r", "now", NULL });
+	run((char *const[]){ "/sbin/shutdown", "-r", "now", NULL });
 }
+
+static void leave_power_off(void) { desk_leave(power_off); }
+static void leave_restart(void) { desk_leave(restart); }
 
 static void
 ask_power_off(void)
 {
-	ask_open("Shut down the computer?", "Shut Down", power_off);
+	ask_open("Shut down the computer?", "Shut Down", leave_power_off);
 }
 
 static void
 ask_restart(void)
 {
-	ask_open("Restart the computer?", "Restart", restart);
+	ask_open("Restart the computer?", "Restart", leave_restart);
 }
 
 /* These are found by typing. */
@@ -418,11 +420,11 @@ bar_paint(void)
 			if (r.w < icon + 4)
 				continue;
 			if (!settings.bar_names || r.w < 60) {
-				icon_draw(s, w->app->icon, r.x + (r.w -
+				window_icon(s, w, r.x + (r.w -
 				    icon) / 2, r.y + (r.h - icon) / 2, icon);
 				continue;
 			}
-			icon_draw(s, w->app->icon, r.x + 8, r.y + (r.h -
+			window_icon(s, w, r.x + 8, r.y + (r.h -
 			    icon) / 2, icon);
 			text_fit(s, r.x + icon + 15, r.y + (r.h + 10) / 2,
 			    r.w - icon - 23, w->title, size, 0, color);
@@ -640,8 +642,9 @@ enum { MENU_W = 330, MENU_HEAD = 58, MENU_ROW = 34, MENU_FOOT = 48 };
 
 static struct {
 	struct field find;
-	const struct program *found[32];
+	const struct program *found[300];
 	int n, hover, foot;
+	int top, rows;		/* the first one shown, and how many */
 } menu;
 
 static bool
@@ -675,28 +678,34 @@ static void
 menu_search(void)
 {
 	const char *find = menu.find.text;
-	int pass, i;
+	const struct program *all[300];
+	int pass, i, n = 0;
 
-	menu.n = 0;
+	/* The settings and what's about the computer come last. */
+	for (i = 0; i < nprograms - 2; i++)
+		all[n++] = &programs[i];
+	n += programs_installed(all + n, 256);
+	for (; i < nprograms; i++)
+		all[n++] = &programs[i];
+	menu.n = menu.top = 0;
 	if (*find == '\0') {
-		for (i = 0; i < nprograms; i++)
-			menu.found[menu.n++] = &programs[i];
+		memcpy(menu.found, all, n * sizeof(*all));
+		menu.n = n;
 		menu.hover = -1;
 		overlay_dirty(MENU);
 		return;
 	}
 	/* Those whose name starts like it come first. */
 	for (pass = 0; pass < 2; pass++)
-		for (i = 0; i < nprograms + OTHERS; i++) {
-			const struct program *p = i < nprograms ?
-			    &programs[i] : &others[i - nprograms];
+		for (i = 0; i < n + OTHERS; i++) {
+			const struct program *p = i < n ? all[i] :
+			    &others[i - n];
 			bool first = strncasecmp(p->name, find,
 			    strlen(find)) == 0;
 
-			if (i >= nprograms && !other_shown(i - nprograms))
+			if (i >= n && !other_shown(i - n))
 				continue;
-			if (menu.n < nprograms && first == (pass == 0) &&
-			    matches(p, find))
+			if (first == (pass == 0) && matches(p, find))
 				menu.found[menu.n++] = p;
 		}
 	menu.hover = menu.n > 0 ? 0 : -1;
@@ -706,8 +715,8 @@ menu_search(void)
 static struct rect
 menu_row(int i)
 {
-	return (struct rect){ 8, MENU_HEAD + 48 + i * MENU_ROW, MENU_W - 16,
-	    MENU_ROW };
+	return (struct rect){ 8, MENU_HEAD + 48 + (i - menu.top) * MENU_ROW,
+	    MENU_W - 16, MENU_ROW };
 }
 
 static struct rect
@@ -739,8 +748,9 @@ menu_paint(struct surface *s)
 	text(s, 88, 36, "bryairBSD", 20, TEXT_BOLD, 0xffffffff);
 	field_draw(s, (struct rect){ 12, MENU_HEAD + 10, s->w - 24, 30 },
 	    &menu.find, "Type to search", true);
-	for (i = 0; i < menu.n; i++) {
+	for (i = menu.top; i < menu.n && i < menu.top + menu.rows; i++) {
 		struct rect r = menu_row(i);
+		const struct program *p = menu.found[i];
 		bool on = i == menu.hover;
 
 		if (on) {
@@ -748,9 +758,21 @@ menu_paint(struct surface *s)
 			round_fill(s, (struct rect){ r.x + 6, r.y + 4, 26,
 			    26 }, 5, 5, 0xd0ffffff, 0xd0ffffff);
 		}
-		icon_draw(s, menu.found[i]->icon, r.x + 8, r.y + 6, 22);
-		text(s, r.x + 44, r.y + 22, menu.found[i]->name, 15, 0, on ?
+		if (p->icon == ICON_APP)
+			picture_icon(s, program_icon(p->name), p->name, r.x +
+			    8, r.y + 6, 22);
+		else
+			icon_draw(s, p->icon, r.x + 8, r.y + 6, 22);
+		text_fit(s, r.x + 44, r.y + 22, r.w - 52, p->name, 15, 0, on ?
 		    0xffffffff : theme.ink);
+	}
+	if (menu.n > menu.rows) {
+		struct rect list = menu_row(menu.top);
+		int h = menu.rows * MENU_ROW;
+
+		round_fill(s, (struct rect){ s->w - 7, list.y + h * menu.top /
+		    menu.n, 4, h * menu.rows / menu.n }, 2, 2, theme.soft,
+		    theme.soft);
 	}
 	if (menu.n == 0)
 		text(s, 20, MENU_HEAD + 74, "Nothing found", 15, 0,
@@ -776,7 +798,7 @@ void
 menu_toggle(void)
 {
 	struct rect area = work_area();
-	int h = MENU_HEAD + 48 + nprograms * MENU_ROW + 8 + MENU_FOOT;
+	int around = MENU_HEAD + 48 + 8 + MENU_FOOT, h;
 
 	if (overlays[MENU].open) {
 		overlay_hide(MENU);
@@ -788,7 +810,12 @@ menu_toggle(void)
 	menu.find.at = 0;
 	menu.find.all = false;
 	menu.foot = -1;
+	programs_load();
 	menu_search();
+	menu.rows = (area.h - 12 - around) / MENU_ROW;
+	if (menu.rows > menu.n)
+		menu.rows = menu.n;
+	h = around + menu.rows * MENU_ROW;
 	overlay_show(MENU, (struct rect){ 6, settings.bar_top ? area.y + 6 :
 	    area.h - 6 - h, MENU_W, h });
 	bar_changed();
@@ -799,7 +826,7 @@ menu_start(const struct program *p)
 {
 	overlay_hide(MENU);
 	bar_changed();
-	p->open();
+	program_run(p);
 }
 
 static void
@@ -809,12 +836,21 @@ menu_foot(int i)
 }
 
 static void
+menu_scroll(int to)
+{
+	int most = menu.n > menu.rows ? menu.n - menu.rows : 0;
+
+	menu.top = to < 0 ? 0 : to > most ? most : to;
+	overlay_dirty(MENU);
+}
+
+static void
 menu_point(int x, int y)
 {
 	struct rect at = overlays[MENU].at;
 	int hover = menu.find.text[0] != '\0' ? menu.hover : -1, foot = -1, i;
 
-	for (i = 0; i < menu.n; i++)
+	for (i = menu.top; i < menu.n && i < menu.top + menu.rows; i++)
 		if (rect_has(menu_row(i), x - at.x, y - at.y))
 			hover = i;
 	for (i = 0; i < (output.real ? 4 : 2); i++)
@@ -844,6 +880,10 @@ menu_key(const struct key *k)
 			menu.hover = step > 0 ? 0 : menu.n - 1;
 		else
 			menu.hover = (menu.hover + step + menu.n) % menu.n;
+		if (menu.hover < menu.top)
+			menu_scroll(menu.hover);
+		else if (menu.hover >= menu.top + menu.rows)
+			menu_scroll(menu.hover - menu.rows + 1);
 		overlay_dirty(MENU);
 	} else if (field_key(&menu.find, k))
 		menu_search();
@@ -1131,7 +1171,7 @@ switcher_paint(struct surface *s)
 			continue;
 		if (i == switcher.at)
 			accent_fill(s, r, false);
-		icon_draw(s, w->app->icon, r.x + 10, r.y + 7, 24);
+		window_icon(s, w, r.x + 10, r.y + 7, 24);
 		text_fit(s, r.x + 46, r.y + 24, r.w - 56, w->title, 15, 0,
 		    i == switcher.at ? 0xffffffff : w->minimized ? theme.soft :
 		    theme.ink);
@@ -1530,6 +1570,11 @@ shell_wheel(float steps)
 	if (overlays[CALENDAR].open && rect_has(overlays[CALENDAR].at,
 	    point_x, point_y))
 		calendar_move(steps > 0 ? -1 : 1);
+	if (overlays[MENU].open && rect_has(overlays[MENU].at, point_x,
+	    point_y)) {
+		menu_scroll(menu.top + (steps > 0 ? -1 : 1));
+		menu_point(point_x, point_y);
+	}
 	return shell_open() || over.part != PART_NONE;
 }
 

@@ -11,6 +11,11 @@ enum { POINTER_SIZE = 40, POINTER_HOT = 12 };
 
 struct surface *pointer_new(enum pointer kind);
 void icon_draw(struct surface *s, enum icon icon, int x, int y, int size);
+/* A window's icon: its picture if it has one. */
+void window_icon(struct surface *s, const struct window *w, int x, int y,
+    int size);
+void picture_icon(struct surface *s, const struct surface *pic,
+    const char *name, int x, int y, int size);
 void button_draw(struct surface *s, struct rect r, const char *label,
     bool hover, bool main);
 /* What's selected, in the color the user picked. */

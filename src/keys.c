@@ -23,7 +23,7 @@ static const struct {
 struct key
 key_from_code(int code, unsigned mods, bool caps)
 {
-	struct key k = { 0, 0, mods };
+	struct key k = { 0, 0, mods, false };
 	unsigned i;
 
 	if (code > 0 && code < (int)sizeof(plain) - 1 && plain[code] != 0) {

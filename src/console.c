@@ -11,10 +11,12 @@
 #include <sys/ioctl.h>
 #include <sys/kbio.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 
 #include <dev/evdev/input.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -67,6 +69,55 @@ on_signal(int sig)
 		ended = 1;
 }
 
+/* The console draws whatever is written to it on top of our picture. So while
+ * it's ours, what we and the apps have to say goes to a file. */
+static int said_before[2] = { -1, -1 };
+static char log_path[PATH_MAX];
+
+static void
+log_begin(void)
+{
+	int fd, i;
+
+	snprintf(log_path, sizeof(log_path), "%s/.cache", home_folder());
+	mkdir(log_path, 0700);
+	snprintf(log_path, sizeof(log_path), "%s/.cache/bryair-desktop.log",
+	    home_folder());
+	fd = open(log_path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC,
+	    0600);
+	if (fd < 0)
+		fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	fflush(stdout);
+	for (i = 0; i < 2; i++)
+		if (isatty(i + 1)) {
+			said_before[i] = fcntl(i + 1, F_DUPFD_CLOEXEC, 3);
+			dup2(fd, i + 1);
+		}
+	close(fd);
+}
+
+static void
+log_end(void)
+{
+	static const char here[] = "bryair-desktop: messages are in ";
+	struct stat st;
+	int i;
+
+	if (said_before[1] >= 0 && fstat(2, &st) == 0 && S_ISREG(st.st_mode) &&
+	    st.st_size > 0 && (write(said_before[1], here, sizeof(here) - 1) <
+	    0 || write(said_before[1], log_path, strlen(log_path)) < 0 ||
+	    write(said_before[1], "\n", 1) < 0))
+		;	/* nobody to tell */
+	for (i = 0; i < 2; i++)
+		if (said_before[i] >= 0) {
+			dup2(said_before[i], i + 1);
+			close(said_before[i]);
+			said_before[i] = -1;
+		}
+}
+
 /* Give the console back. Also called when something went badly wrong, so it
  * keeps to calls that are safe then. */
 static void
@@ -81,6 +132,7 @@ console_restore(void)
 	ioctl(tty, KDSKBMODE, K_XLATE);
 	ioctl(tty, VT_SETMODE, &mode);
 	tcsetattr(tty, TCSAFLUSH, &old_termios);
+	log_end();
 }
 
 static void
@@ -405,6 +457,7 @@ output_console(void)
 	tcsetattr(tty, TCSAFLUSH, &raw);
 	if (ioctl(tty, VT_SETMODE, &mode) < 0)
 		die("can't take over the console: %s", strerror(errno));
+	log_begin();
 	ioctl(tty, KDSETMODE, KD_GRAPHICS);
 	redraw_at = now_ms() + 100;
 

@@ -1,1 +1,7 @@
 bryair-desktop
+*.o
+*.a
+apps/bde-clock
+apps/bde-snake
+apps/hello
+tests/probe

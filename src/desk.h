@@ -24,6 +24,7 @@ struct key {
 	uint32_t ch;		/* what it types, or one of the above */
 	uint32_t plain;		/* the same without shift */
 	unsigned mods;
+	bool again;		/* it's held, and repeats */
 };
 
 enum mouse_what { MOUSE_DOWN, MOUSE_UP, MOUSE_MOVE, MOUSE_WHEEL, MOUSE_LEAVE };
@@ -42,7 +43,7 @@ enum icon { ICON_NONE, ICON_TERMINAL, ICON_FOLDER, ICON_FILE, ICON_PICTURE,
 	ICON_INFO, ICON_POWER, ICON_RESTART, ICON_QUIT, ICON_SETTINGS,
 	ICON_EDITOR, ICON_CALCULATOR, ICON_MONITOR, ICON_PAINT, ICON_MINES,
 	ICON_BRUSH, ICON_CUT, ICON_COPY, ICON_PASTE, ICON_TRASH, ICON_CAMERA,
-	ICON_COUNT };
+	ICON_APP, ICON_COUNT };
 
 struct window;
 
@@ -52,6 +53,9 @@ struct app {
 	void (*resized)(struct window *);
 	void (*key)(struct window *, const struct key *);
 	void (*mouse)(struct window *, const struct mouse *);
+	/* A key that was pressed here is up again. */
+	void (*released)(struct window *, const struct key *);
+	void (*focus)(struct window *, bool on);
 	/* A file to watch, and what to do when it has something to read. */
 	int (*fd)(struct window *);
 	void (*readable)(struct window *);
@@ -77,6 +81,7 @@ struct window {
 	void *data;
 	unsigned id;			/* never used for another window */
 	char title[128];
+	const struct surface *pic_icon;	/* instead of the app's, or NULL */
 	struct rect at;			/* with the frame */
 	struct rect restore;		/* where it was before maximizing */
 	int w, h;			/* the app's own area */
@@ -135,6 +140,8 @@ struct program {
 };
 extern const struct program programs[];
 extern const int nprograms;
+/* The picture of an installed app, or NULL. */
+const struct surface *program_icon(const char *name);
 
 /* A terminal at a folder, or NULL for home; and a program, or NULL. */
 void terminal_open(const char *folder, char *const argv[]);
@@ -208,7 +215,8 @@ void output_redraw(void);
 const struct surface *output_picture(void);
 void screenshot(void);
 void desk_settings(void);	/* they have changed */
-bool desk_may_end(void);	/* false if a window has something unsaved */
+/* Close everything, and then do this; or don't, if something's unsaved. */
+void desk_leave(void (*then)(void));
 void desk_quit(void);
 void desk_end(void);		/* without asking about unsaved work */
 

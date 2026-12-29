@@ -59,6 +59,8 @@ icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
 			    0xffffd060);
 		}
 		break;
+	case ICON_APP:
+		break;		/* see window_icon */
 	case ICON_INFO:
 		glass_ball(s, X(10), Y(10), 8.6f * u, 0xff1b3f9a, 0xff58b4f6);
 		line(s, X(10), Y(9.2f), X(10), Y(14), w * 1.2f, 0xffffffff);
@@ -261,6 +263,42 @@ accent_fill(struct surface *s, struct rect r, bool hover)
 	round_fill(s, r, round, round, hover ? mix(theme.accent_top,
 	    0xffffffff, 14, 100) : theme.accent_top, hover ? theme.accent :
 	    theme.accent_bottom);
+}
+
+/* An app without a picture gets its first letter. */
+void
+picture_icon(struct surface *s, const struct surface *pic, const char *name,
+    int x, int y, int size)
+{
+	static const uint32_t tiles[6] = { 0xff2f74d0, 0xff7a55c7, 0xffc94f8f,
+	    0xffcf7a28, 0xff3b9150, 0xff1f8c99 };
+	struct surface *small = NULL;
+	struct rect r = { x, y, size, size };
+	char letter[2] = { name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 :
+	    name[0] > ' ' && name[0] < 127 ? name[0] : '?', 0 };
+	uint32_t c = tiles[(unsigned char)letter[0] % 6];
+	int high = size * 3 / 4;
+
+	if (pic != NULL)
+		small = surface_scaled((struct surface *)pic, size, size);
+	if (small != NULL) {
+		blit(s, small, (struct rect){ 0, 0, size, size }, x, y);
+		surface_free(small);
+		return;
+	}
+	round_fill(s, r, size / 4.0f, size / 4.0f, mix(c, 0xffffffff, 25, 100),
+	    c);
+	text(s, x + (size - text_width(letter, high, TEXT_BOLD)) / 2, y +
+	    size - size / 4, letter, high, TEXT_BOLD, 0xffffffff);
+}
+
+void
+window_icon(struct surface *s, const struct window *w, int x, int y, int size)
+{
+	if (w->app->icon == ICON_APP)
+		picture_icon(s, w->pic_icon, w->title, x, y, size);
+	else
+		icon_draw(s, w->app->icon, x, y, size);
 }
 
 void

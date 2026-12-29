@@ -16,6 +16,8 @@ processor draws everything, and all of the following is this project's own code:
 - the apps: a terminal that programs treat as an xterm, Files with a trash, a
   text editor, Paint, a picture viewer, a calculator, a system monitor, Mines
   and the settings
+- a display protocol, so that any other program can open windows here too, with a
+  small C library for it, and a clock and a snake game that use it
 
 It's at an early stage. See "What's missing" below.
 
@@ -45,6 +47,10 @@ size and look of the bar, what's kept in it, the clock, which side a window's
 buttons are on, the mouse and the keyboard, and the terminal's colors. It's all
 kept in `~/.config/bryair-desktop/settings`, which is plain text.
 
+On bryairBSD, what the desktop and the apps print goes to
+`~/.cache/bryair-desktop.log`, since text on the console would draw over the
+picture. It begins anew at every start.
+
 ## Keys
 
 | Keys | |
@@ -67,10 +73,49 @@ kept in `~/.config/bryair-desktop/settings`, which is plain text.
 When it runs in a window on Linux, the desktop around it may keep some of
 these keys for itself.
 
+## Writing an app
+
+Apps are programs of their own that talk to the desktop in the Bryair Display
+Protocol. `lib/bde.h` is all that a C or C++ program needs, and tells how to use
+it. This is a whole app:
+
+    #include "bde.h"
+
+    int main(void)
+    {
+        struct bde *b = bde_connect("Hello");
+        struct bde_event e;
+
+        if (b == NULL)
+            return 1;
+        bde_open(b, "Hello", 320, 200, 0);
+        while (bde_next(b, &e, -1)) {
+            if (e.type == BDE_DRAW) {
+                bde_fill(e.image, 0, 0, e.image->w, e.image->h, 0xffffffff);
+                bde_text(e.image, 20, 40, "Hello!", 20, 0, 0xff000000);
+            } else if (e.type == BDE_CLOSE)
+                bde_close(e.window);
+        }
+        bde_disconnect(b);
+        return 0;
+    }
+
+Build it, and start it from the desktop's terminal:
+
+    cc -Ilib -o myapp myapp.c lib/libbde.a -lm && ./myapp
+
+`apps/hello.c` has a button, too. `apps/clock.c` and `apps/snake.c` show
+animations, menus and keys. For the menu to find an app, it needs a small `.app`
+file; [PROTOCOL.md](PROTOCOL.md) describes that, and the protocol itself, for
+those who want to use another language.
+
+An app that crashes or hangs doesn't take the desktop with it. An app only gets
+the keys and the mouse for its own windows, and can't see what's in others.
+
 ## What's missing
 
-- Programs can't open windows of their own yet. The terminal, the files and the
-  others are part of the desktop. That needs a protocol, and is the next step.
+- Programs made for X or Wayland, like Firefox, don't know this protocol. They
+  need something in between, which doesn't exist yet.
 - running it as a normal user, and a login screen
 - keyboard layouts other than US, and typing accents
 - touchpads that report fingers, more than one screen, changing the resolution
@@ -87,6 +132,9 @@ these keys for itself.
 | `src/look.c`, `src/ui.c` | icons, pointers, buttons, switches, scrolling |
 | `src/wall.c`, `src/settings.c` | the backgrounds, what's chosen |
 | `src/terminal.c`, `src/files.c`, `src/editor.c`, `src/paint.c`, `src/calculator.c`, `src/monitor.c`, `src/mines.c`, `src/config.c`, `src/small.c` | the apps |
+| `src/clients.c`, `src/programs.c` | windows of other programs, and finding them |
+| `lib/` | the library for apps |
+| `apps/` | apps that use it |
 | `src/console.c` | screen, mouse and keyboard on bryairBSD |
 | `src/wayland.c` | a window on another desktop |
 | `src/script.c` | no screen: a script does the clicking, for tests |

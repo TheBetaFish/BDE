@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "clients.h"
 #include "keys.h"
 #include "shell.h"
 #include "wall.h"
@@ -206,6 +207,10 @@ set_focus(struct window *w)
 	focused = w;
 	frame_changed(old);
 	frame_changed(w);
+	if (old != NULL && !old->dying && old->app->focus != NULL)
+		old->app->focus(old, false);
+	if (w != NULL && w->app->focus != NULL)
+		w->app->focus(w, true);
 	if (old != NULL)
 		damage_window(old);
 	if (w != NULL)
@@ -604,7 +609,7 @@ frame_paint(struct window *w, struct surface *s, bool active)
 				line(s, cx, cy - 3, cx, cy + 3, 1.5f, mark);
 		}
 	}
-	icon_draw(s, w->app->icon, settings.buttons_left ? width - 27 : 9, 6,
+	window_icon(s, w, settings.buttons_left ? width - 27 : 9, 6,
 	    18);
 	room = width - 2 * (w->fixed ? 34 : 84);
 	tw = text_width(w->title, 14, TEXT_BOLD);
@@ -1424,15 +1429,38 @@ shortcut(const struct key *k)
 	return true;
 }
 
+/* Only the window that got the key hears that it's up. When another gets the
+ * focus, all keys count as up for the old one. */
+static unsigned released_id;
+static bool typed[256];
+
 static void
-type_key(int code)
+key_released(int code)
+{
+	struct key k = key_from_code(code, mods, caps);
+
+	if (!typed[code])
+		return;
+	typed[code] = false;
+	if (focused != NULL && focused->id == released_id && !focused->dying)
+		focused->app->released(focused, &k);
+}
+
+static void
+type_key(int code, bool again)
 {
 	struct key k = key_from_code(code, mods, caps);
 
 	if (k.ch == 0 || k.ch == K_SUPER || shortcut(&k) || shell_key(&k))
 		return;
-	if (focused != NULL && !focused->dying && focused->app->key != NULL)
-		focused->app->key(focused, &k);
+	k.again = again;
+	if (focused == NULL || focused->dying || focused->app->key == NULL)
+		return;
+	if (focused->app->released != NULL) {
+		released_id = focused->id;
+		typed[code] = true;
+	}
+	focused->app->key(focused, &k);
 }
 
 void
@@ -1461,6 +1489,7 @@ input_key(int code, bool down)
 	if (!down) {
 		if (repeat_code == code)
 			repeat_code = 0;
+		key_released(code);
 		return;
 	}
 	super_alone = false;
@@ -1470,7 +1499,7 @@ input_key(int code, bool down)
 	}
 	repeat_code = code;
 	repeat_at = now_ms() + settings.repeat_delay;
-	type_key(code);
+	type_key(code, false);
 }
 
 void
@@ -1589,6 +1618,7 @@ desk_settings(void)
 	int i;
 
 	theme_update();
+	clients_look();
 	if (a->wallpaper != b->wallpaper || a->fit != b->fit ||
 	    a->wall_color != b->wall_color ||
 	    (wall_colored && a->accent != b->accent) ||
@@ -1610,25 +1640,56 @@ desk_settings(void)
 	save_at = now_ms() + 400;
 }
 
-bool
-desk_may_end(void)
+/* What to do once the other programs have closed their windows. They get a
+ * moment for it. If one doesn't, it probably asks the user something, and
+ * going on much later, when it's closed for another reason, would be wrong. */
+static void (*leaving)(void);
+static int64_t leave_by;
+
+void
+desk_leave(void (*then)(void))
 {
 	int i;
 
 	for (i = nwindows - 1; i >= 0; i--)
 		if (!stack[i]->dying && stack[i]->app->closing != NULL &&
+		    stack[i]->app->icon != ICON_APP &&
 		    !stack[i]->app->closing(stack[i])) {
 			window_show(stack[i]);
-			return false;
+			return;
 		}
-	return true;
+	if (!clients_ask_all()) {
+		then();
+		return;
+	}
+	leaving = then;
+	leave_by = now_ms() + 5000;
+}
+
+static void
+leave_step(int64_t now)
+{
+	void (*then)(void) = leaving;
+	int i;
+
+	if (then == NULL)
+		return;
+	for (i = 0; i < nwindows; i++)
+		if (stack[i]->app->icon == ICON_APP)
+			break;
+	if (i == nwindows) {
+		leaving = NULL;
+		then();
+	} else if (now >= leave_by) {
+		leaving = NULL;
+		toast("%s is still open", stack[i]->title);
+	}
 }
 
 void
 desk_quit(void)
 {
-	if (desk_may_end())
-		quitting = true;
+	desk_leave(desk_end);
 }
 
 void
@@ -1648,19 +1709,20 @@ sooner(int wait, int64_t at, int64_t now)
 void
 desk_run(void)
 {
-	struct pollfd fds[MAXWINDOWS + 65];
-	struct window *of[MAXWINDOWS + 65];
+	struct pollfd fds[MAXWINDOWS + MAXCLIENTS + 66];
+	struct window *of[MAXWINDOWS + MAXCLIENTS + 66];
 	int i;
 
 	applied = settings;
 	for (i = 0; i < POINTER_COUNT; i++)
 		pointers[i] = pointer_new(i);
 	shell_start();
+	clients_start();
 	output_resized(output.w, output.h);
 	input_at(output.w / 2.0f, output.h / 2.0f);
 
 	while (!quitting) {
-		int nout, n, wait = 1000, t, wall_at = -1;
+		int nout, n, wait = 1000, t, wall_at = -1, their, theirs;
 		int interval = output.interval > 0 ? output.interval : 16;
 		int64_t now;
 
@@ -1681,9 +1743,10 @@ desk_run(void)
 			if (w->app->tick != NULL)
 				w->app->tick(w);
 		}
+		leave_step(now);
 		if (repeat_code != 0 && now >= repeat_at) {
 			repeat_at = now + 1000 / settings.repeat_rate;
-			type_key(repeat_code);
+			type_key(repeat_code, true);
 		}
 		if (save_at != 0 && now >= save_at) {
 			save_at = 0;
@@ -1708,6 +1771,8 @@ desk_run(void)
 			wait = sooner(wait, repeat_at, now);
 		if (save_at != 0)
 			wait = sooner(wait, save_at, now);
+		if (leaving != NULL)
+			wait = sooner(wait, leave_by, now);
 		t = output.timeout != NULL ? output.timeout() : -1;
 		if (t >= 0 && t < wait)
 			wait = t;
@@ -1732,6 +1797,13 @@ desk_run(void)
 				fds[n++] = (struct pollfd){ fd, POLLIN, 0 };
 			}
 		}
+		their = n;
+		theirs = clients_fds(fds + n);
+		n += theirs;
+		/* One that's gone takes its windows along. */
+		for (i = 0; i < nwindows; i++)
+			if (stack[i]->dying)
+				wait = 0;
 		if (poll(fds, n, wait) < 0) {
 			if (errno != EINTR)
 				die("poll: %s", strerror(errno));
@@ -1739,7 +1811,8 @@ desk_run(void)
 				fds[i].revents = 0;
 		}
 		output.dispatch(fds, nout);
-		for (i = nout; i < n; i++)
+		clients_dispatch(fds + their, theirs);
+		for (i = nout; i < their; i++)
 			if (fds[i].revents == 0)
 				continue;
 			else if (i == wall_at)
@@ -1749,6 +1822,7 @@ desk_run(void)
 	}
 	if (save_at != 0)
 		settings_save();
+	clients_stop();
 	while (nwindows > 0)
 		window_reap(stack[nwindows - 1]);
 }

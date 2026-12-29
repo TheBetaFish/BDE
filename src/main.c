@@ -9,7 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "desk.h"
+#include "programs.h"
 
 /* The logo, put into the program as it is. */
 __asm__(
@@ -52,6 +52,7 @@ void
 run(char *const argv[])
 {
 	pid_t pid = fork();
+	int none;
 
 	if (pid < 0) {
 		fprintf(stderr, "bryair-desktop: fork: %s\n", strerror(errno));
@@ -59,7 +60,16 @@ run(char *const argv[])
 	}
 	if (pid == 0) {
 		signal(SIGCHLD, SIG_DFL);
+		signal(SIGPIPE, SIG_DFL);
 		setsid();
+		/* They have windows, and no terminal to read from. */
+		none = open("/dev/null", O_RDONLY);
+		if (none > 0) {
+			dup2(none, 0);
+			close(none);
+		}
+		if (chdir(home_folder()) < 0 && chdir("/") < 0)
+			_exit(126);
 		execvp(argv[0], argv);
 		fprintf(stderr, "bryair-desktop: %s: %s\n", argv[0],
 		    strerror(errno));
@@ -96,6 +106,7 @@ main(int argc, char *argv[])
 	signal(SIGCHLD, SIG_IGN);	/* nobody waits for them */
 	signal(SIGPIPE, SIG_IGN);
 	settings_load();
+	programs_start(argv[0]);
 	if (script != NULL)
 		output_test(script, w, h);
 	else if (!output_wayland(w, h) && !output_console())
