@@ -374,34 +374,38 @@ console_go_back(void)
 	ioctl(tty, VT_ACTIVATE, came_from);
 }
 
-/* Use the console that we were started from, or else a free one. */
-static bool
+/* Use the console that we were started from, or else a free one, and show it. */
+static void
 console_find(void)
 {
 	char path[32];
 	int number, before = 0, dev;
 
 	if (ioctl(0, VT_GETINDEX, &number) == 0) {
-		tty = dup(0);
-		fcntl(tty, F_SETFD, FD_CLOEXEC);
-		return tty >= 0;
+		tty = fcntl(0, F_DUPFD_CLOEXEC, 3);
+		if (tty < 0)
+			die("no console to draw on: %s", strerror(errno));
+	} else {
+		dev = open("/dev/ttyv0", O_RDWR | O_CLOEXEC | O_NOCTTY);
+		if (dev < 0 || ioctl(dev, VT_OPENQRY, &number) < 0 ||
+		    number <= 0)
+			die("no console to draw on: %s", strerror(errno));
+		close(dev);
+		snprintf(path, sizeof(path), "/dev/ttyv%x", number - 1);
+		tty = open(path, O_RDWR | O_CLOEXEC | O_NOCTTY);
+		if (tty < 0)
+			die("%s: %s", path, strerror(errno));
 	}
-	dev = open("/dev/ttyv0", O_RDWR | O_CLOEXEC | O_NOCTTY);
-	if (dev < 0 || ioctl(dev, VT_OPENQRY, &number) < 0 || number <= 0)
-		die("no console to draw on: %s", strerror(errno));
-	ioctl(dev, VT_GETACTIVE, &before);
-	close(dev);
-	snprintf(path, sizeof(path), "/dev/ttyv%x", number - 1);
-	tty = open(path, O_RDWR | O_CLOEXEC | O_NOCTTY);
-	if (tty < 0)
-		die("%s: %s", path, strerror(errno));
-	if (before > 0 && before != number) {
+	ioctl(tty, VT_GETACTIVE, &before);
+	if (before == number)
+		return;
+	/* It's in the background, such as when it's started with the system. */
+	if (before > 0) {
 		came_from = before;
 		atexit(console_go_back);
 	}
 	ioctl(tty, VT_ACTIVATE, number);
 	ioctl(tty, VT_WAITACTIVE, number);
-	return true;
 }
 
 bool

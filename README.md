@@ -33,12 +33,14 @@ compiler and make, and nothing else:
 
 `-s 1600x900` gives it another size.
 
-On bryairBSD it takes over the console that it's started from:
+[bryairBSD](https://github.com/TheBetaFish/bryairBSD)'s disk image has it, and starts
+with it. Built by hand, it takes over the console that it's started from:
 
     make && ./bryair-desktop
 
 It has to run as root for now, because only root may read the mouse and the
-keyboard, and the computer has to be started with UEFI.
+keyboard. The console has to show pictures and not only text. With UEFI it always
+does. With BIOS it does in bryairBSD's image, but not in a plain FreeBSD.
 
 ## Making it yours
 
