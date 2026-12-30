@@ -14,8 +14,9 @@ the system's own, and all of the following is this project's own code:
   was clicked: the background, a title, the bar, a file, a text
 - eight backgrounds, drawn to fit any screen, or a PNG or JPEG of your own;
   the planet turns, with asteroids and a moon around it
-- the typeface, made of pen strokes, so it's sharp at every size, with the
-  letters of the languages written in Latin, Greek and Cyrillic
+- the typeface, plain and straight, sharp at every size, with the letters of the
+  languages written in Latin, Greek and Cyrillic. It's also made into font
+  files, Bryair Sans and Bryair Mono, for all other programs.
 - the apps: a terminal that programs treat as an xterm, Files with a trash, a
   text editor, Paint, a picture viewer, a calculator, a system monitor, Mines
   and the settings
@@ -222,6 +223,7 @@ costs something: about 6% of one core on a screen of 1280x800, 16% on 1920x1080 
 | `src/desk.c` | windows, input, and putting the picture together |
 | `src/shell.c` | the bar, the menus, the calendar |
 | `src/gfx.c`, `src/font.c`, `src/png.c`, `src/jpeg.c` | drawing, text, pictures |
+| `src/letters.c`, `src/mkfont.c` | the typeface, and what makes font files of it |
 | `src/gpu.c`, `src/shaders/` | the same with the graphics card |
 | `src/look.c`, `src/ui.c` | icons, pointers, buttons, switches, scrolling |
 | `src/wall.c`, `src/space.c` | the backgrounds, the planet that turns |

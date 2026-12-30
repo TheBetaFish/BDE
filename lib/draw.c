@@ -45,8 +45,13 @@
 #define text_glyph		bde_i_text_glyph
 #define text_cell		bde_i_text_cell
 #define utf8_next		bde_i_utf8_next
+#define letter_known		bde_i_letter_known
+#define letter_points		bde_i_letter_points
+#define letter_sides		bde_i_letter_sides
+#define letter_pieces		bde_i_letter_pieces
 
 #include "../src/gfx.c"
+#include "../src/letters.c"
 #include "../src/font.c"
 
 #undef line
