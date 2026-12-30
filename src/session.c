@@ -72,6 +72,22 @@ account_do(const char *name, const struct ask *a)
 	return account_password(name, a->password);
 }
 
+/* Only root's side makes this, and it's gone when the computer starts. */
+#define GOING_DOWN "/var/run/bde.down"
+
+/* Quietly, because the others would be told by writing across their desktop */
+static void
+power(bool restart)
+{
+	int fd = open(GOING_DOWN, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+	    0644);
+
+	if (fd >= 0)
+		close(fd);
+	run((char *const[]){ "/sbin/shutdown", restart ? "-r" : "-p", "-q",
+	    "now", NULL });
+}
+
 /* ---- The desktop's side ---- */
 
 static bool
@@ -173,8 +189,7 @@ session_power(bool restart)
 	if (link_fd >= 0)
 		ask(&a, &back, NULL);
 	else if (!pretending)
-		run((char *const[]){ "/sbin/shutdown", restart ? "-r" : "-p",
-		    "now", NULL });
+		power(restart);
 }
 
 static const char *
@@ -338,8 +353,7 @@ serve_one(int fd, const struct account *user, struct ask *a)
 		break;
 	case ASK_POWER:
 	case ASK_RESTART:
-		run((char *const[]){ "/sbin/shutdown", a->what == ASK_RESTART ?
-		    "-r" : "-p", "now", NULL });
+		power(a->what == ASK_RESTART);
 		break;
 	case ASK_CHECK:
 		if (!check(user->name, a->mine))
@@ -584,6 +598,7 @@ session_manage(const char *program, const char *(*login)(void))
 	snprintf(tty_path, sizeof(tty_path), "/dev/ttyv%x", number - 1);
 	for (i = 0; i < DEVICES; i++)
 		given[i] = -1;
+	unlink(GOING_DOWN);
 	/* What the session leaves behind becomes ours, to be ended. */
 	procctl(P_PID, getpid(), PROC_REAP_ACQUIRE, NULL);
 	signal(SIGCHLD, SIG_DFL);
@@ -601,7 +616,9 @@ session_manage(const char *program, const char *(*login)(void))
 		if (name[0] != '\0')
 			session_run(program, name);
 	}
-	if (before > 0 && before != number)
+	/* When the computer is going down, the screen stays empty. */
+	if (before > 0 && before != number && access(GOING_DOWN,
+	    F_OK) < 0)
 		ioctl(0, VT_ACTIVATE, before);
 	return status;
 }

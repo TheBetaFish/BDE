@@ -199,8 +199,9 @@ real_add(const struct account *a, const char *password, bool manages)
 	if (getpwnam(a->name) != NULL)
 		return "There already is an account with that name.";
 	wrong = pw_run((char *const[]){ "pw", "useradd", "-n", (char *)a->name,
-	    "-c", (char *)a->full, "-m", "-s", "/bin/sh", "-G", manages ?
-	    "wheel,operator,video" : "video", "-h", "0", NULL }, password);
+	    "-c", (char *)a->full, "-m", "-M", "0700", "-s", "/bin/sh", "-G",
+	    manages ? "wheel,operator,video" : "video", "-h", "0", NULL },
+	    password);
 	/* root begins without a password, and nobody else should have that. */
 	if (wrong == NULL && first && real_check("root", ""))
 		wrong = real_password("root", password);
