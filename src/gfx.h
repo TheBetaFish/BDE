@@ -11,6 +11,8 @@ struct rect {
 	int x, y, w, h;
 };
 
+struct card;			/* a picture on the graphics card */
+
 struct surface {
 	int w, h;
 	int stride;		/* in pixels */
@@ -18,9 +20,30 @@ struct surface {
 	struct rect clip;	/* nothing is drawn outside of it */
 	bool owned;
 	uint64_t *sums;		/* for surface_changes */
+	bool far;		/* it's only on the graphics card */
+	struct card *card;	/* its copy there, or NULL */
 };
 
+/* Draws on what's far. Only these can: fill, round_fill, round_line, shadow, and
+ * blit with all that begins so, except for blit_between. */
+struct painter {
+	/* All of a picture goes to "at", and what's in the clip is seen. */
+	void (*picture)(struct surface *to, struct surface *from,
+	    struct rect at, struct rect clip, int alpha, bool opaque);
+	/* A width of 0 fills it. */
+	void (*round)(struct surface *to, struct rect r, float top_radius,
+	    float bottom_radius, float width, uint32_t top, uint32_t bottom);
+	void (*shadow)(struct surface *to, struct rect r, float blur,
+	    uint32_t color, struct rect all, struct rect hole);
+	void (*touched)(struct surface *s, struct rect r);
+	void (*forget)(struct card *c);
+};
+extern const struct painter *painter;
+
 struct surface *surface_new(int w, int h);
+/* This part was drawn again, so a copy elsewhere is out of date. Whoever draws
+ * on a surface that's shown as it is has to say so. */
+void surface_touched(struct surface *s, struct rect r);
 /* A part of it. What's outside of the clip isn't drawn there either. */
 struct surface surface_view(struct surface *s, struct rect r);
 /* Draw only here, too. Set the clip to what this returns afterwards. */

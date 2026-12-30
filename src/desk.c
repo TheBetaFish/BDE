@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "clients.h"
+#include "gpu.h"
 #include "keys.h"
 #include "serve.h"
 #include "shell.h"
@@ -26,6 +27,10 @@ struct surface *logo, *screen, *wallpaper;
 
 static struct surface *old_wall, *mixed_wall;	/* while one becomes the other */
 static int64_t wall_since;
+static int wall_mixed;			/* how far that is, of 256 */
+/* A copy of the screen when that's on the graphics card */
+static struct gpu_out *copy;
+static struct surface copied;
 static bool wall_again;
 static struct space *space;		/* what moves the background */
 static int64_t space_ms, space_last, space_at;
@@ -93,6 +98,7 @@ damage_changes(struct surface *pic, struct rect part, int x, int y)
 
 	surface_changes(pic, part, &changes);
 	for (i = 0; i < changes.n; i++) {
+		surface_touched(pic, changes.r[i]);
 		changes.r[i].x += x;
 		changes.r[i].y += y;
 		damage(changes.r[i]);
@@ -106,10 +112,54 @@ output_redraw(void)
 	damage((struct rect){ 0, 0, screen->w, screen->h });
 }
 
+static void compose(struct rect r);
+static void card_change(bool on);
+
+static struct rect
+whole_screen(void)
+{
+	return (struct rect){ 0, 0, screen->w, screen->h };
+}
+
+static void
+copy_free(void)
+{
+	gpu_out_free(copy);
+	copy = NULL;
+}
+
+/* Finish the screen, and get these parts of it from the graphics card. */
+static struct surface *
+screen_copy(const struct rect *r, int n)
+{
+	struct rect all = whole_screen();
+
+	if (copy == NULL) {
+		copy = gpu_out_new(screen->w, screen->h);
+		copied = (struct surface){ .w = screen->w, .h = screen->h,
+		    .stride = screen->w, .clip = all };
+		r = &all;
+		n = 1;
+	}
+	if (copy == NULL || !gpu_finish(screen, copy, r, n))
+		return NULL;
+	copied.px = gpu_out_px(copy);
+	return &copied;
+}
+
 const struct surface *
 output_picture(void)
 {
-	return screen;
+	struct rect all = whole_screen();
+	const struct surface *s = screen->far ? screen_copy(&all, 1) : screen;
+
+	if (s == NULL) {
+		/* The card has just stopped working. */
+		card_change(false);
+		compose(whole_screen());
+		s = screen;
+	}
+	return s;
 }
 
 struct rect
@@ -165,6 +215,71 @@ damage_window(struct window *w)
 	moved_under = true;
 	damage(grown(w->motion.length > 0 ? w->motion.at : w->at, SHADOW));
 	window_over(w);
+}
+
+/* ---- Windows on the graphics card ---- */
+
+/* What's drawn has to be complete, for tests. */
+static bool flat_only;
+
+bool
+window_lives(const struct window *w)
+{
+	return w->app->live != NULL && w->data != NULL && screen != NULL &&
+	    screen->far && !flat_only;
+}
+
+/* Everything that belongs to a window, on something else than the screen. */
+static bool
+window_flatten(struct window *w)
+{
+	bool plain = w->maximized || w->full || w->bare;
+	struct rect all = { 0, 0, w->pic->w, w->pic->h };
+	struct surface *f = w->flat;
+
+	if (f == NULL || f->w != all.w || f->h != all.h) {
+		surface_free(f);
+		f = w->flat = gpu_surface(all.w, all.h);
+	} else
+		gpu_wipe(f);
+	if (f == NULL)
+		return false;
+	blit(f, w->pic, all, 0, 0);
+	f->clip = rect_and(all, (struct rect){ side(w), head(w), w->w, w->h });
+	w->app->live(w, f, side(w), head(w), all, plain ? 0 : corner(), plain ?
+	    0 : corner_low());
+	f->clip = all;
+	return true;
+}
+
+void
+window_keep(struct window *w)
+{
+	if (w->pic == NULL || !window_lives(w) || !window_flatten(w))
+		return;
+	(void)gpu_finish(NULL, NULL, NULL, 0);
+	surface_free(w->pic);
+	w->pic = w->flat;
+	w->flat = NULL;
+}
+
+/* While it moves it's one picture, so that it can get smaller and fade. */
+static void
+windows_flatten(void)
+{
+	int i;
+
+	for (i = 0; i < nwindows; i++) {
+		struct window *w = stack[i];
+
+		if (w->motion.length > 0 && w->pic != NULL && window_lives(w))
+			(void)window_flatten(w);
+		else if (w->flat != NULL) {
+			surface_free(w->flat);
+			w->flat = NULL;
+			damage_window(w);
+		}
+	}
 }
 
 /* ---- Movement ---- */
@@ -734,6 +849,7 @@ window_reap(struct window *w)
 	for (i = 0; i < GHOSTS; i++)
 		if (ghosts[i].pic == NULL)
 			g = &ghosts[i];
+	surface_free(w->flat);
 	if (g != NULL && w->pic != NULL && !w->minimized &&
 	    settings.motion > 0) {
 		g->pic = w->pic;
@@ -964,6 +1080,8 @@ wall_arrived(void)
 	}
 	space_free(space);
 	space = moves;
+	if (space != NULL && gpu_on())
+		space_far(space);
 	space_ms = space_last = space_at = 0;
 	surface_free(old_wall);
 	old_wall = NULL;
@@ -1003,6 +1121,19 @@ box_shadow(struct surface *s, struct rect r, int size, int alpha)
 	r.y += size * 2 / 5;
 	shadow(s, r, size, (uint32_t)((size > 10 ? 0xa0 : 0x70) * alpha / 255)
 	    << 24 | 0x000814, hole);
+}
+
+/* What the window shows, on the screen as it is */
+static void
+window_live(struct window *w)
+{
+	bool plain = w->maximized || w->full || w->bare;
+	struct rect before = surface_clip(screen, window_area(w));
+
+	if (!rect_empty(screen->clip))
+		w->app->live(w, screen, window_area(w).x, window_area(w).y,
+		    w->at, plain ? 0 : corner(), plain ? 0 : corner_low());
+	screen->clip = before;
 }
 
 static void
@@ -1079,9 +1210,15 @@ compose_windows(struct rect r, int top)
 			break;
 	}
 	if (top < 0) {
+		bool mixed = old_wall != NULL && mixed_wall != NULL;
+
 		screen->clip = r;
-		blit_opaque(screen, old_wall != NULL && mixed_wall != NULL ?
-		    mixed_wall : wallpaper, r, r.x, r.y);
+		if (mixed && screen->far) {
+			blit_opaque(screen, old_wall, r, r.x, r.y);
+			blit_alpha(screen, wallpaper, 0, 0, wall_mixed);
+		} else
+			blit_opaque(screen, mixed ? mixed_wall : wallpaper, r,
+			    r.x, r.y);
 		return;
 	}
 	/* The corners are round, so only what's inside of them is solid. */
@@ -1102,8 +1239,11 @@ compose_windows(struct rect r, int top)
 		    in.h }, top - 1);
 	}
 	screen->clip = r;
-	picture_draw(w->pic, around, moves ? w->motion.alpha : 255, !moves &&
-	    (w->maximized || w->full), window_focused(w));
+	picture_draw(w->flat != NULL ? w->flat : w->pic, around, moves ?
+	    w->motion.alpha : 255, !moves && (w->maximized || w->full),
+	    window_focused(w));
+	if (w->flat == NULL && window_lives(w))
+		window_live(w);
 }
 
 static void
@@ -1160,19 +1300,89 @@ picture_check(const char *what, const struct surface *is,
 		}
 }
 
+/* The graphics card rounds in its own way, and the edges of rocks may come out a
+ * little different. Nothing else may. */
+static void
+card_check(const struct surface *is, const struct surface *should)
+{
+	int x, y, i, many = 0, most = 0, mx = 0, my = 0;
+
+	for (y = 0; y < is->h; y++)
+		for (x = 0; x < is->w; x++) {
+			uint32_t a = is->px[(size_t)y * is->stride + x];
+			uint32_t b = should->px[(size_t)y * should->stride + x];
+			int off = 0;
+
+			for (i = 0; i < 24 && a != b; i += 8) {
+				int d = abs((int)(a >> i & 255) - (int)(b >> i &
+				    255));
+
+				off = d > off ? d : off;
+			}
+			many += off > 6;
+			if (off > most) {
+				most = off;
+				mx = x;
+				my = y;
+			}
+		}
+	if (many > is->w * is->h / 2000 || most > 48)
+		die("the graphics card draws %d pixels in another way, most of "
+		    "all at %d, %d: %08x, not %08x", many, mx, my,
+		    is->px[(size_t)my * is->stride + mx],
+		    should->px[(size_t)my * should->stride + mx]);
+	if (getenv("BDE_CARD_CHECK") != NULL)
+		fprintf(stderr, "card: %d %d at %d %d\n", many, most, mx, my);
+}
+
 /* For tests: the screen looks as if all of it was drawn again. */
 static void
 screen_check(void)
 {
-	struct surface *is = screen, *should = surface_new(is->w, is->h);
+	struct surface *was = screen, *should = surface_new(was->w, was->h);
+	const struct surface *is = output_picture();
+	int i;
 
 	if (should == NULL)
 		die("no memory for a screen");
+	if (screen != was) {
+		surface_free(should);
+		return;		/* the card stopped working just now */
+	}
+	/* The last picture of a window may be on the graphics card only. */
+	for (i = 0; i < GHOSTS; i++)
+		if (ghosts[i].pic != NULL && ghosts[i].pic->far) {
+			surface_free(should);
+			return;
+		}
+	for (i = 0; i < nwindows && was->far; i++) {
+		struct window *w = stack[i];
+
+		if (!window_lives(w) || !window_visible(w))
+			continue;
+		flat_only = true;
+		surface_free(w->flat);
+		w->flat = surface_new(w->pic->w, w->pic->h);
+		if (w->flat == NULL)
+			die("no memory for a window");
+		window_draw(w, w->flat, w->flat->clip);
+		flat_only = false;
+	}
+	if (was->far && old_wall != NULL && mixed_wall != NULL)
+		blit_between(mixed_wall, old_wall, wallpaper, mixed_wall->clip,
+		    wall_mixed);
 	screen = should;
 	compose(should->clip);
-	screen = is;
-	picture_check("the screen", is, should);
+	screen = was;
+	if (was->far)
+		card_check(is, should);
+	else
+		picture_check("the screen", is, should);
 	surface_free(should);
+	for (i = 0; i < nwindows && was->far; i++) {
+		surface_free(stack[i]->flat);
+		stack[i]->flat = NULL;
+	}
 }
 
 static bool
@@ -1226,15 +1436,89 @@ step_motions(int64_t now)
 		if (wall_since == 0)
 			wall_since = now - 8;
 		t = (int)((now - wall_since) * 256 / (motion_time(450) + 1));
+		wall_mixed = t;
 		if (t >= 256 || mixed_wall == NULL) {
 			surface_free(old_wall);
 			surface_free(mixed_wall);
 			old_wall = mixed_wall = NULL;
-		} else
+		} else if (!screen->far)
 			blit_between(mixed_wall, old_wall, wallpaper,
 			    mixed_wall->clip, t);
 		output_redraw();
 	}
+}
+
+/* ---- With the graphics card, or without ---- */
+
+static void
+screen_new(int w, int h)
+{
+	copy_free();
+	surface_free(screen);
+	screen = gpu_on() ? gpu_surface(w, h) : NULL;
+	if (screen == NULL)
+		screen = surface_new(w, h);
+	if (screen == NULL)
+		die("no memory for a screen of %dx%d", w, h);
+	damaged.n = 0;
+}
+
+/* Take the card into use, or do without it from now on. Every picture is still
+ * here, except for those that programs have drawn on the card themselves. */
+static void
+card_change(bool on)
+{
+	int i, w = screen != NULL ? screen->w : 0;
+	int h = screen != NULL ? screen->h : 0;
+
+	if (on == gpu_on() && (screen == NULL || screen->far == on))
+		return;
+	copy_free();
+	for (i = 0; i < nwindows; i++) {
+		surface_free(stack[i]->flat);
+		stack[i]->flat = NULL;
+	}
+	for (i = 0; i < GHOSTS; i++)
+		if (ghosts[i].pic != NULL && ghosts[i].pic->far) {
+			surface_free(ghosts[i].pic);
+			ghosts[i].pic = NULL;
+		}
+	if (on)
+		(void)gpu_start(output.device);
+	else
+		gpu_stop();
+	serve_card();
+	if (output.card != NULL)
+		output.card();
+	if (screen == NULL)
+		return;
+	screen_new(w, h);
+	if (space != NULL)
+		space_far(space);
+	windows_redraw();
+	output_redraw();
+}
+
+const char *
+card_name(void)
+{
+	return gpu_name();
+}
+
+/* Show what's damaged. False if the card has stopped working. */
+static bool
+screen_show(void)
+{
+	struct surface *s = screen;
+
+	/* Other things may have been drawn that aren't seen yet. */
+	if (damaged.n == 0)
+		return !screen->far || gpu_finish(NULL, NULL, NULL, 0);
+	if (screen->far && !output.far)
+		s = screen_copy(damaged.r, damaged.n);
+	if (s != NULL)
+		output.present(s, damaged.r, damaged.n);
+	return !screen->far || gpu_on();
 }
 
 static void
@@ -1242,6 +1526,9 @@ render(int64_t now)
 {
 	int i;
 
+	if (screen->far && !gpu_on())
+		card_change(false);
+	space_here = output.check;
 	step_motions(now);
 	shell_step(now);
 	space_step(now);
@@ -1250,12 +1537,15 @@ render(int64_t now)
 			if (stack[i]->dirty || stack[i]->frame_dirty)
 				window_paint(stack[i]);
 	shell_paint();
-	if (damaged.n > 0) {
-		for (i = 0; i < damaged.n; i++)
-			compose(damaged.r[i]);
-		output.present(screen, damaged.r, damaged.n);
-		damaged.n = 0;
+	if (screen->far)
+		windows_flatten();
+	for (i = 0; i < damaged.n; i++)
+		compose(damaged.r[i]);
+	if (!screen_show()) {
+		card_change(false);
+		return;
 	}
+	damaged.n = 0;
 	if (output.check)
 		screen_check();
 	serve_shown();
@@ -1994,6 +2284,7 @@ screenshot(void)
 {
 	char folder[PATH_MAX], path[PATH_MAX], name[64];
 	time_t now = time(NULL);
+	const struct surface *s;
 	struct tm tm;
 	bool ok;
 
@@ -2005,7 +2296,10 @@ screenshot(void)
 	no_pointer = true;
 	compose((struct rect){ 0, 0, screen->w, screen->h });
 	no_pointer = false;
-	ok = png_save(path, screen);
+	s = output_picture();
+	ok = png_save(path, s);
+	if (output.far)
+		copy_free();
 	output_redraw();
 	if (ok)
 		toast("Saved as %s", base_name(path));
@@ -2055,11 +2349,7 @@ output_resized(int w, int h)
 {
 	if (screen != NULL && screen->w == w && screen->h == h)
 		return;
-	surface_free(screen);
-	screen = surface_new(w, h);
-	if (screen == NULL)
-		die("no memory for a screen of %dx%d", w, h);
-	damaged.n = 0;
+	screen_new(w, h);
 	wall_fit(w, h);
 	shell_resized();
 	windows_fit();
@@ -2083,6 +2373,9 @@ desk_settings(void)
 
 	theme_update();
 	clients_look();
+	/* Some programs' pictures can only be seen with it. */
+	if (a->gpu != b->gpu && (b->gpu || !serve_needs_card()))
+		card_change(b->gpu);
 	if (a->wallpaper != b->wallpaper || a->fit != b->fit ||
 	    a->live != b->live ||
 	    a->wall_color != b->wall_color ||
@@ -2183,6 +2476,8 @@ desk_run(void)
 	applied = settings;
 	for (i = 0; i < POINTER_COUNT; i++)
 		pointers[i] = pointer_new(i);
+	if (settings.gpu)
+		card_change(true);
 	shell_start();
 	clients_start();
 	serve_start();
@@ -2236,7 +2531,8 @@ desk_run(void)
 		}
 		now = now_ms();
 		if (space != NULL && output.ready())
-			wait = sooner(wait, space_at, now);
+			wait = sooner(wait, space_at > next_frame ? space_at :
+			    next_frame, now);
 		if (repeat_code != 0)
 			wait = sooner(wait, repeat_at, now);
 		if (save_at != 0)
@@ -2299,4 +2595,6 @@ desk_run(void)
 	clients_stop();
 	while (nwindows > 0)
 		window_reap(stack[nwindows - 1]);
+	copy_free();
+	gpu_stop();
 }

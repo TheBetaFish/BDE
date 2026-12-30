@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "desk.h"
+#include "gpu.h"
 
 /* The numbers of our objects, or 0. The protocol wants new ones to be given
  * out without gaps, and tells when an old one can be used again. */
@@ -24,10 +25,21 @@ static uint32_t registry, compositor, shm, seat, wm_base, decorations;
 static uint32_t surface, xdg_surface, toplevel, decoration, pointer, keyboard;
 static uint32_t sync_id, frame_id;
 
+/* A picture on the graphics card can be given to the other desktop as it is, if
+ * both of us know a way to put its pixels in order. */
+static uint32_t card_buffers, feedback;
+static int card_version;
+static struct kind kinds[2048], *table;
+static int nkinds, ntable;
+static bool refused;
+static uint32_t old_params[16];		/* nobody waits for these any more */
+
 struct buffer {
 	uint32_t id;
 	uint32_t *px;
 	size_t size;
+	struct gpu_out *out;		/* instead of px */
+	uint32_t params;		/* it's asked whether out will do */
 	bool busy;
 	struct region old;	/* what this one hasn't got yet */
 };
@@ -139,15 +151,59 @@ offer_take(uint32_t name, const char *interface, uint32_t version)
 }
 
 static void
+buffer_end(struct buffer *b)
+{
+	int i;
+
+	if (b->px != NULL)
+		munmap(b->px, b->size);
+	b->px = NULL;
+	gpu_out_free(b->out);
+	b->out = NULL;
+	if (b->id != 0)
+		request(b->id, 0, "");
+	b->id = 0;
+	for (i = 0; i < 16 && b->params != 0; i++)
+		if (old_params[i] == 0) {
+			old_params[i] = b->params;
+			b->params = 0;
+		}
+	b->params = 0;
+}
+
+/* On the graphics card. They say later whether they can use it. */
+static bool
+buffer_share(struct buffer *b)
+{
+	struct share s;
+	int i;
+
+	if (refused || card_buffers == 0 || nkinds == 0 || !gpu_on())
+		return false;
+	b->out = gpu_out_share(width, height, kinds, nkinds, &s);
+	if (b->out == NULL)
+		return false;
+	b->params = new_id();
+	request(card_buffers, 1, "u", b->params);
+	for (i = 0; i < s.n; i++) {
+		flush(-1);
+		request(b->params, 1, "uuuuu", i, s.offset[i], s.stride[i],
+		    (uint32_t)(s.order >> 32), (uint32_t)s.order);
+		flush(s.fd[i]);
+		close(s.fd[i]);
+	}
+	request(b->params, 2, "uuuu", width, height, s.format, 0);
+	b->busy = true;
+	b->old = (struct region){ .r = { { 0, 0, width, height } }, .n = 1 };
+	return true;
+}
+
+static void
 buffer_make(struct buffer *b)
 {
 	uint32_t pool = new_id();
 	int fd = memfd_create("bryair-desktop", MFD_CLOEXEC);
 
-	if (b->px != NULL) {
-		munmap(b->px, b->size);
-		request(b->id, 0, "");
-	}
 	b->size = (size_t)width * height * 4;
 	if (fd < 0 || ftruncate(fd, b->size) < 0 || (b->px = mmap(NULL,
 	    b->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED)
@@ -162,6 +218,38 @@ buffer_make(struct buffer *b)
 	request(pool, 1, "");
 	b->busy = false;
 	b->old = (struct region){ .r = { { 0, 0, width, height } }, .n = 1 };
+}
+
+static void
+buffers_make(void)
+{
+	int i;
+
+	for (i = 0; i < 2; i++)
+		buffer_end(&buffers[i]);
+	output.far = buffer_share(&buffers[0]) && buffer_share(&buffers[1]);
+	for (i = 0; i < 2 && !output.far; i++) {
+		buffer_end(&buffers[i]);
+		buffer_make(&buffers[i]);
+	}
+}
+
+/* Will the picture on the card do? */
+static void
+buffer_answer(struct buffer *b, bool yes, uint32_t id)
+{
+	request(b->params, 0, "");
+	b->params = 0;
+	if (yes) {
+		b->id = id;
+		b->busy = false;
+		return;
+	}
+	fprintf(stderr, "bryair-desktop: the other desktop can't use pictures "
+	    "from this graphics card, so they're copied\n");
+	refused = true;
+	buffers_make();
+	output_redraw();
 }
 
 static struct buffer *
@@ -188,6 +276,11 @@ wl_present(struct surface *s, const struct rect *r, int n)
 		region_add(&buffers[1].old, r[i]);
 		request(surface, 9, "uuuu", r[i].x, r[i].y, r[i].w, r[i].h);
 	}
+	if (b->out != NULL) {
+		if (!gpu_finish(s, b->out, b->old.r, b->old.n))
+			return;		/* it's drawn again without the card */
+		b->old.n = 0;
+	}
 	for (r = b->old.r; b->old.n > 0; b->old.n--, r++)
 		for (y = r->y; y < r->y + r->h; y++)
 			memcpy(b->px + (size_t)y * width + r->x, s->px +
@@ -204,8 +297,6 @@ wl_present(struct surface *s, const struct rect *r, int n)
 static void
 resize(void)
 {
-	int i;
-
 	if (new_width < 640)
 		new_width = 640;
 	if (new_height < 400)
@@ -214,8 +305,7 @@ resize(void)
 		return;
 	width = output.w = new_width;
 	height = output.h = new_height;
-	for (i = 0; i < 2; i++)
-		buffer_make(&buffers[i]);
+	buffers_make();
 }
 
 static const char *
@@ -228,6 +318,53 @@ get_string(const uint32_t *w, uint32_t words)
 	    s[w[0] - 1] != '\0')
 		return "";
 	return s;
+}
+
+static int
+take_fd(void)
+{
+	int fd = ngot > 0 ? got_fds[0] : -1;
+
+	if (fd >= 0)
+		memmove(got_fds, got_fds + 1, --ngot * sizeof(int));
+	return fd;
+}
+
+static void
+kind_add(struct kind k)
+{
+	if (nkinds < (int)(sizeof(kinds) / sizeof(*kinds)) && !configured)
+		kinds[nkinds++] = k;
+}
+
+/* Which card they use, and what they can show from it */
+static void
+feedback_event(int opcode, const uint32_t *w, uint32_t words)
+{
+	uint32_t n = words > 0 ? w[0] : 0, i;
+	const uint16_t *which = (const uint16_t *)(const void *)(w + 1);
+	int fd;
+
+	if (opcode == 1) {
+		fd = take_fd();
+		free(table);
+		ntable = (int)(n / sizeof(*table));
+		table = n <= 1 << 20 ? malloc(n + 1) : NULL;
+		if (table == NULL || fd < 0 || pread(fd, table, n, 0) !=
+		    (ssize_t)n)
+			ntable = 0;
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	if (words < 1 || n > (words - 1) * 4)
+		return;
+	if (opcode == 2 && n == sizeof(output.device))
+		memcpy(&output.device, w + 1, n);
+	else if (opcode == 5)
+		for (i = 0; i < n / 2; i++)
+			if (which[i] < ntable)
+				kind_add(table[which[i]]);
 }
 
 static void
@@ -257,7 +394,18 @@ event(uint32_t object, int opcode, const uint32_t *w, uint32_t words)
 			wm_base = offer_take(w[0], name, 1);
 		else if (strcmp(name, "zxdg_decoration_manager_v1") == 0)
 			decorations = offer_take(w[0], name, 1);
-	} else if (object == sync_id) {
+		else if (strcmp(name, "zwp_linux_dmabuf_v1") == 0 && version >=
+		    3) {
+			card_version = version > 4 ? 4 : (int)version;
+			card_buffers = offer_take(w[0], name, card_version);
+		}
+	} else if (card_buffers != 0 && object == card_buffers) {
+		if (opcode == 1 && words >= 3)
+			kind_add((struct kind){ w[0], 0, (uint64_t)w[1] << 32 |
+			    w[2] });
+	} else if (feedback != 0 && object == feedback)
+		feedback_event(opcode, w, words);
+	else if (object == sync_id) {
 		synced = true;
 		sync_id = 0;
 	}
@@ -297,11 +445,10 @@ event(uint32_t object, int opcode, const uint32_t *w, uint32_t words)
 		else if (opcode == 4 && words >= 3 && w[1] == 0)
 			input_wheel(-FIXED(w[2]) / 10);	/* parts of steps, too */
 	} else if (object == keyboard) {
-		if (opcode == 0 && ngot > 0) {
+		if (opcode == 0 && ngot > 0)
 			/* Their keyboard layout, which we don't use yet. */
-			close(got_fds[0]);
-			memmove(got_fds, got_fds + 1, --ngot * sizeof(int));
-		} else if (opcode == 2)
+			close(take_fd());
+		else if (opcode == 2)
 			input_lost();
 		else if (opcode == 3 && words >= 4)
 			input_key(w[2], w[3] != 0);
@@ -313,6 +460,18 @@ event(uint32_t object, int opcode, const uint32_t *w, uint32_t words)
 		for (i = 0; i < 2; i++)
 			if (buffers[i].id == object)
 				buffers[i].busy = false;
+			else if (buffers[i].params == object) {
+				buffer_answer(&buffers[i], opcode == 0, words >
+				    0 ? w[0] : 0);
+				return;
+			}
+		for (i = 0; i < 16; i++)
+			if (old_params[i] == object) {
+				if (opcode == 0 && words > 0)
+					request(w[0], 0, "");
+				request(object, 0, "");
+				old_params[i] = 0;
+			}
 	}
 #undef FIXED
 }
@@ -393,6 +552,18 @@ wl_close(void)
 	close(sock);
 }
 
+/* Wait until they've answered everything. */
+static void
+wl_sync(void)
+{
+	synced = false;
+	sync_id = new_id();
+	request(DISPLAY, 0, "u", sync_id);
+	flush(-1);
+	while (!synced)
+		receive();
+}
+
 bool
 output_wayland(int w, int h)
 {
@@ -416,13 +587,15 @@ output_wayland(int w, int h)
 
 	registry = new_id();
 	request(DISPLAY, 1, "u", registry);
-	sync_id = new_id();
-	request(DISPLAY, 0, "u", sync_id);
-	flush(-1);
-	while (!synced)
-		receive();
+	wl_sync();
 	if (compositor == 0 || shm == 0 || wm_base == 0)
 		die("the Wayland desktop lacks something that's needed");
+	if (card_version == 4) {
+		feedback = new_id();
+		request(card_buffers, 2, "u", feedback);
+	}
+	if (card_buffers != 0)
+		wl_sync();
 	surface = new_id();
 	request(compositor, 0, "u", surface);
 	xdg_surface = new_id();
@@ -446,7 +619,8 @@ output_wayland(int w, int h)
 		receive();
 	fcntl(sock, F_SETFL, O_NONBLOCK);
 	output = (struct output){ .name = "wayland", .interval = 4,
-	    .w = width, .h = height,
+	    .w = width, .h = height, .far = output.far,
+	    .device = output.device, .card = buffers_make,
 	    .ready = wl_ready, .present = wl_present, .fds = wl_fds,
 	    .dispatch = wl_dispatch, .close = wl_close };
 	return true;

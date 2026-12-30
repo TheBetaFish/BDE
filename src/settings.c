@@ -56,6 +56,7 @@ static const struct option {
 	OPTION(term_size, 15, 10, 28),
 	OPTION(term_colors, 0, 0, 4),
 	OPTION(term_cursor, 0, 0, 2),
+	OPTION(gpu, 1, 0, 1),
 	OPTION(files_grid, 0, 0, 1),
 	OPTION(files_hidden, 0, 0, 1),
 	OPTION(files_sort, 0, 0, 2),

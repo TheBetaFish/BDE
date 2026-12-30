@@ -22,6 +22,7 @@ struct settings {
 	int mouse_speed, scroll_speed, natural, left_handed;
 	int repeat_delay, repeat_rate;
 	int term_size, term_colors, term_cursor;
+	int gpu;			/* let the graphics card draw */
 	int files_grid, files_hidden, files_sort, files_reverse;
 	char picture[PATH_MAX];
 	char apps[512];		/* kept in the bar, with ; after each */

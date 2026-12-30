@@ -2,6 +2,14 @@
 # SPDX-License-Identifier: 0BSD
 # Has Wayland programs open windows, good ones and bad ones.
 prog=${1:-./bryair-desktop}
+# With CARD=1, pictures come like from a graphics card. That needs Linux'
+# /dev/udmabuf, a Vulkan driver that can use it, and debugfs.
+MODE=good MORE=
+if [ -n "$CARD" ]; then
+	MODE=card
+	MORE="card-none card-gap card-plane card-twice card-again card-kind \
+	    card-size card-narrow card-big"
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$(mktemp -d) || exit 1
 [ -n "$KEEP" ] || trap 'rm -rf "${dir:?}"' EXIT
@@ -17,7 +25,7 @@ cat >"$dir/share/applications/org.example.way.desktop" <<END
 Type=Application
 Name=Zebra
 Name[de]=Wrong
-Exec="$dir/start" good %U
+Exec="$dir/start" $MODE %U
 [Desktop Action more]
 Exec=false
 END
@@ -28,7 +36,7 @@ printf '#!/bin/sh\necho "args $*" >>%s/log\nexec %s/way "$@" >>%s/log 2>&1\n' \
 cat >"$dir/badly" <<END
 #!/bin/sh
 for how in object kind request number far-number short size string no-file \
-    wide outside negative cut loop early two no-place; do
+    wide outside negative cut loop early two no-place $(echo $MORE); do
 	$here/way bad \$how
 done >$dir/bad 2>&1
 $here/way deaf >>$dir/bad 2>&1
@@ -81,6 +89,20 @@ wait 700
 key super+q
 wait 500
 END
+# One that's shown before the card has finished it
+[ -n "$CARD" ] && {
+	grep -v -x -e "key super+q" "$dir/script1" | sed '$d'
+	cat <<END
+type u
+wait 500
+shot $dir/soon
+type o
+wait 500
+shot $dir/then
+key super+q
+wait 500
+END
+} >"$dir/more" && mv "$dir/more" "$dir/script1"
 cat >"$dir/script2" <<END
 wait 100
 key super+t
@@ -110,6 +132,9 @@ click 600 300
 wait 300
 END
 for n in 1 2 3; do
+	# SLOW=3 is for a computer that takes three times as long.
+	awk -v slow="${SLOW:-1}" '$1 == "wait" { $2 *= slow } 1' \
+	    "$dir/script$n" >"$dir/slow" && mv "$dir/slow" "$dir/script$n"
 	data=$dir/none
 	[ $n = 1 ] && data=$dir/share
 	mkdir "$dir/run$n" && chmod 700 "$dir/run$n"
@@ -134,7 +159,7 @@ color() {	# picture, x, y
 	tail -c +$((17 + ($3 * 1280 + $2) * 3)) "$1" | head -c 3 |
 	    od -An -tx1 | tr -d ' '
 }
-check "an app from another desktop's list starts" "args good" \
+check "an app from another desktop's list starts" "args $MODE" \
     "$(head -1 "$dir/log")"
 check "what it draws is on the screen" 00ff00 "$(color "$dir/green" 600 330)"
 check "it gets the keymap" 1 "$(has 'keymap xkb_keymap')"
@@ -162,6 +187,15 @@ check "the full screen is one" "00ff00 1" "$(color "$dir/full" 1279 799) $(has \
 check "it gets its size back" 2 "$(has 'size 300x200')"
 check "and is made bigger" 1 "$(has 'size 12[0-9]*x7[0-9]*')"
 check "it's asked to close" 1 "$(has 'asked to close')"
+if [ -n "$CARD" ]; then
+	check "an unfinished picture isn't shown" 00ff00 "$(color "$dir/soon" \
+	    600 330)"
+	check "but as soon as it's finished" ffff00 "$(color "$dir/then" \
+	    600 330)"
+	check "all pictures from the card are fine, and given back" "0 yes" \
+	    "$(has 'card failed') $([ "$(has 'card released')" -ge 2 ] &&
+	    echo yes)"
+fi
 # Each for its own reason
 sed -n 's/^refused [0-9]*: //p; s/^\([a-z-]*\): refused$/\1/p' "$dir/bad" \
     >"$dir/reasons"
@@ -200,8 +234,28 @@ it's a window or a popup already
 two
 a popup has no size
 no-place
-deaf
 END
+[ -n "$CARD" ] && cat >>"$dir/expected" <<END
+a picture on the graphics card isn't complete
+card-none
+a part of a picture is missing
+card-gap
+a part of a picture isn't right
+card-plane
+a part of a picture isn't right
+card-twice
+a picture on the graphics card isn't complete
+card-again
+a picture on the graphics card can't be used
+card-kind
+a picture has no size
+card-size
+a picture on the graphics card can't be used
+card-narrow
+a picture on the graphics card can't be used
+card-big
+END
+echo deaf >>"$dir/expected"
 check "all that break a rule are refused, and told why" "" \
     "$(diff "$dir/expected" "$dir/reasons")"
 check "one that hangs is ended, and the desktop is fine" "still here" \

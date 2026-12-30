@@ -16,10 +16,15 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/ioctl.h>
+#include <linux/dma-buf.h>
+#include <linux/udmabuf.h>
+#endif
 
 /* Our numbers for things; those from NEXT on are given as needed. */
 enum { DISPLAY = 1, REGISTRY, COMPOSITOR, SUBCOMPOSITOR, SHM, SEAT, DATA, BASE,
-	DECOR, POINTER, KEYBOARD, DEVICE, POOL, NEXT };
+	DECOR, CARD, POINTER, KEYBOARD, DEVICE, POOL, NEXT };
 
 static int fd;
 static uint32_t next = NEXT, serial;
@@ -29,6 +34,10 @@ static int paste_fd = -1;
 static int width = 300, height = 200, want_w, want_h, pool_fd;
 static bool ended;		/* they closed it */
 static bool refused;		/* and said why */
+static bool known;		/* what they have */
+static bool card, has_card;	/* pictures as they are on a graphics card */
+static uint32_t card_params, card_of, card_w, card_h, card_last;
+static int card_kinds, line_fd = -1;
 
 /* The letters are the same as in src/serve.c: u, s, a file h. */
 static void
@@ -84,6 +93,118 @@ say(const char *format, ...)
 	fflush(stdout);
 }
 
+/* ---- Like from a graphics card ---- */
+
+/* Memory as graphics cards share it: a file, or -1. With a line, it isn't
+ * finished yet until that has moved on. */
+static int
+card_memory(int w, int h, uint32_t color, bool unfinished)
+{
+	int file = -1;
+#ifdef __linux__
+	/* Drivers want some more rows than there are. */
+	size_t size = ((size_t)w * ((h + 63) / 64 * 64) * 4 + 4095) / 4096 *
+	    4096;
+	int memory = memfd_create("card", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+	int device = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+	struct udmabuf_create create = { .memfd = (uint32_t)memory,
+	    .size = size };
+	uint32_t *px;
+	int i;
+
+	if (memory < 0 || device < 0 || ftruncate(memory, (off_t)size) != 0 ||
+	    fcntl(memory, F_ADD_SEALS, F_SEAL_SHRINK) != 0)
+		return -1;
+	px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, memory, 0);
+	if (px == MAP_FAILED)
+		return -1;
+	for (i = 0; i < w * h; i++)
+		px[i] = color;
+	munmap(px, size);
+	file = ioctl(device, UDMABUF_CREATE, &create);
+	close(device);
+	close(memory);
+	if (unfinished) {
+		struct {
+			uint32_t value;
+			char name[32];
+			int32_t fence;
+		} point = { 1, "way", -1 };
+		struct {
+			uint32_t flags;
+			int32_t fd;
+		} fence = { DMA_BUF_SYNC_WRITE, -1 };
+
+		line_fd = open("/sys/kernel/debug/sync/sw_sync", O_RDWR);
+		if (line_fd < 0 || ioctl(line_fd, _IOC(_IOC_READ | _IOC_WRITE,
+		    'W', 0, sizeof(point)), &point) != 0)
+			say("no line");
+		fence.fd = point.fence;
+		if (ioctl(file, _IOC(_IOC_WRITE, 'b', 3, sizeof(fence)),
+		    &fence) != 0)
+			say("no fence");
+		close(point.fence);
+	}
+#else
+	(void)w, (void)h, (void)color, (void)unfinished;
+#endif
+	return file;
+}
+
+static void
+card_finish(void)
+{
+#ifdef __linux__
+	uint32_t steps = 1;
+
+	if (ioctl(line_fd, _IOC(_IOC_WRITE, 'W', 1, sizeof(steps)), &steps) !=
+	    0)
+		say("no steps");
+#endif
+}
+
+enum { XRGB = 0x34325258 };		/* the name of 32 bits per pixel */
+
+static void
+card_show(uint32_t buffer)
+{
+	send_it(card_of, 1, "uuu", buffer, 0, 0);
+	send_it(card_of, 2, "uuuu", 0, 0, card_w, card_h);
+	send_it(card_of, 6, "");
+}
+
+/* Every other one is asked for politely. */
+static void
+card_picture(uint32_t of, int w, int h, uint32_t color, bool unfinished)
+{
+	static int count;
+	uint32_t params = next++, buffer;
+	int file = card_memory(w, h, color, unfinished);
+
+	if (file < 0) {
+		say("no card memory");
+		exit(0);
+	}
+	send_it(CARD, 1, "u", params);
+	send_it(params, 1, "huuuuu", file, 0, 0, w * 4, 0, 0);
+	close(file);
+	card_of = of;
+	card_w = (uint32_t)w;
+	card_h = (uint32_t)h;
+	if (count++ % 2 == 0 && card_params == 0 && !unfinished) {
+		card_params = params;
+		send_it(params, 2, "uuuu", w, h, XRGB, 0);
+		return;
+	}
+	buffer = next++;
+	send_it(params, 3, "uuuuu", buffer, w, h, XRGB, 0);
+	send_it(params, 0, "");
+	card_show(buffer);
+	send_it(buffer, 0, "");
+}
+
+/* ---- Pictures and keys ---- */
+
 /* One color; the memory is always big enough. */
 static void
 picture(uint32_t of, int w, int h, uint32_t color)
@@ -91,6 +212,12 @@ picture(uint32_t of, int w, int h, uint32_t color)
 	uint32_t *px = malloc((size_t)w * h * 4), buffer = next++;
 	int i;
 
+	if (card) {
+		free(px);
+		next--;
+		card_picture(of, w, h, color, false);
+		return;
+	}
 	for (i = 0; i < w * h; i++)
 		px[i] = color;
 	if (pwrite(pool_fd, px, (size_t)w * h * 4, 0) < 0)
@@ -147,6 +274,12 @@ key(uint32_t code)
 		break;
 	case 34:		/* g */
 		send_it(top, 12, "");
+		break;
+	case 22:		/* u */
+		card_picture(surface, width, height, 0xffffff00, true);
+		break;
+	case 24:		/* o */
+		card_finish();
 		break;
 	case 25:		/* p */
 		/* A part that is over the window and also beside it */
@@ -208,13 +341,31 @@ event(uint32_t object, int what, const uint32_t *a, int file)
 		    { "wl_shm", SHM, 1 }, { "wl_seat", SEAT, 5 },
 		    { "wl_data_device_manager", DATA, 3 },
 		    { "xdg_wm_base", BASE, 3 },
-		    { "zxdg_decoration_manager_v1", DECOR, 1 } };
+		    { "zxdg_decoration_manager_v1", DECOR, 1 },
+		    { "zwp_linux_dmabuf_v1", CARD, 3 } };
 		size_t i;
 
 		for (i = 0; i < sizeof(want) / sizeof(*want); i++)
-			if (strcmp((const char *)(a + 2), want[i].name) == 0)
+			if (strcmp((const char *)(a + 2), want[i].name) == 0) {
+				has_card |= want[i].id == CARD;
+				known |= want[i].id == DECOR;
 				send_it(REGISTRY, 0, "usuu", a[0], want[i].name,
 				    want[i].version, want[i].id);
+			}
+	} else if (object == CARD && what == 1)
+		card_kinds += a[0] == XRGB;
+	else if (card_params != 0 && object == card_params) {
+		say("card %s", what == 0 ? "created" : "failed");
+		send_it(card_params, 0, "");
+		card_params = 0;
+		if (what == 0) {
+			card_last = a[0];
+			card_show(card_last);
+		}
+	} else if (card_last != 0 && object == card_last) {
+		say("card released");
+		send_it(card_last, 0, "");
+		card_last = 0;
 	} else if (object == BASE)
 		send_it(BASE, 3, "u", a[0]);
 	else if (object == KEYBOARD && what == 0) {
@@ -359,6 +510,7 @@ start(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX };
 	const char *path = getenv("WAYLAND_DISPLAY");
+	int i;
 
 	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	snprintf(a.sun_path, sizeof(a.sun_path), "%s", path != NULL ? path :
@@ -368,7 +520,13 @@ start(void)
 		exit(1);
 	}
 	send_it(DISPLAY, 1, "u", REGISTRY);
-	listen_for(200);
+	known = false;
+	for (i = 0; i < 100 && !known && !ended; i++)
+		listen_for(100);
+	for (i = 0; i < 100 && has_card && card_kinds == 0 && !ended; i++)
+		listen_for(100);
+	if (!has_card)			/* there may be no gap */
+		send_it(COMPOSITOR, 0, "u", CARD);
 	send_it(SEAT, 0, "u", POINTER);
 	send_it(SEAT, 1, "u", KEYBOARD);
 	send_it(DATA, 1, "uu", DEVICE, SEAT);
@@ -461,6 +619,32 @@ bad(const char *how)
 		send_it(BASE, 1, "u", b);
 		send_it(BASE, 2, "uu", c, a);
 		send_it(c, 2, "uuu", d, xdg, b);
+	} else if (strncmp(how, "card-", 5) == 0) {
+		int w = 40, h = 40, file = card_memory(w, h, 0, false);
+		uint32_t kind = XRGB, part = 0, stride = 160;
+
+		how += 5;
+		send_it(CARD, 1, "u", b);
+		if (strcmp(how, "plane") == 0)
+			part = 9;
+		else if (strcmp(how, "kind") == 0)
+			kind = 5;
+		else if (strcmp(how, "big") == 0)
+			h = 4000;
+		else if (strcmp(how, "narrow") == 0)
+			stride = 100;
+		else if (strcmp(how, "size") == 0)
+			w = -40;
+		if (strcmp(how, "gap") == 0)
+			part = 1;
+		if (strcmp(how, "none") != 0)
+			send_it(b, 1, "huuuuu", file, part, 0, stride, 0, 0);
+		if (strcmp(how, "twice") == 0)
+			send_it(b, 1, "huuuuu", file, part, 0, stride, 0, 0);
+		send_it(b, 3, "uuuuu", c, w, h, kind, 0);
+		if (strcmp(how, "again") == 0)
+			send_it(b, 3, "uuuuu", d, w, h, kind, 0);
+		how -= 5;
 	} else {
 		fprintf(stderr, "what is \"%s\"?\n", how);
 		exit(1);
@@ -475,8 +659,8 @@ static void
 nonsense(unsigned seed, int count)
 {
 	uint32_t made[64] = { COMPOSITOR, SUBCOMPOSITOR, SHM, SEAT, DATA, BASE,
-	    DECOR, POINTER, KEYBOARD, DEVICE, POOL };
-	int n = 11, i, k;
+	    DECOR, POINTER, KEYBOARD, DEVICE, POOL, CARD };
+	int n = 12, i, k;
 
 	srandom(seed);
 	window("Nonsense");
@@ -493,13 +677,33 @@ nonsense(unsigned seed, int count)
 			    (uint32_t)numbers[random() % 14];
 		/* Things to work with */
 		if (random() % 3 == 0) {
-			uint32_t s = next++, x = next++, t, p;
+			uint32_t s, x, t, p;
+			int memory = has_card && random() % 4 == 0 ?
+			    card_memory(40, 40, 0, false) : -1;
 
+			if (memory >= 0) {
+				t = next++;
+				send_it(CARD, 1, "u", t);
+				send_it(t, 1, "huuuuu", memory, random() % 5 ==
+				    0, random() % 5 == 0 ? 4096 : 0, 160, 0, 0);
+				close(memory);
+				made[n < 60 ? n++ : 12 + random() % 48] = t;
+				if (random() % 2) {
+					p = next++;
+					send_it(t, 3, "uuuuu", p, 40, 40, XRGB,
+					    0);
+					made[n < 60 ? n++ : 12 + random() %
+					    48] = p;
+				}
+			}
+
+			s = next++;
+			x = next++;
 			send_it(COMPOSITOR, 0, "u", s);
-			made[n < 60 ? n++ : 11 + random() % 49] = s;
+			made[n < 60 ? n++ : 12 + random() % 48] = s;
 			if (random() % 2) {
 				send_it(BASE, 2, "uu", x, s);
-				made[n < 60 ? n++ : 11 + random() % 49] = x;
+				made[n < 60 ? n++ : 12 + random() % 48] = x;
 				if (random() % 2) {
 					t = next++;
 					send_it(x, 1, "u", t);
@@ -510,10 +714,10 @@ nonsense(unsigned seed, int count)
 					send_it(p, 1, "uu", 50, 50);
 					send_it(p, 2, "uuuu", 5, 5, 9, 9);
 					send_it(x, 2, "uuu", t, xdg, p);
-					made[n < 60 ? n++ : 11 + random() %
-					    49] = p;
+					made[n < 60 ? n++ : 12 + random() %
+					    48] = p;
 				}
-				made[n < 60 ? n++ : 11 + random() % 49] = t;
+				made[n < 60 ? n++ : 12 + random() % 48] = t;
 				send_it(s, 6, "");
 				listen_for(5);
 			} else {
@@ -525,6 +729,10 @@ nonsense(unsigned seed, int count)
 			send_it(surface, 6, "");
 			continue;
 		}
+		/* These often make things, mostly with a wrong number, and then
+		 * it's over. */
+		if (on < NEXT && random() % 12 != 0)
+			continue;
 		if (on == surface || on < NEXT)
 			what %= 3;
 		for (k = 0; k < (int)(random() % 7); k++)
@@ -563,6 +771,11 @@ main(int argc, char **argv)
 		say("deaf: %s", ended ? "refused" : "FINE?");
 	} else {
 		start();
+		card = strcmp(how, "card") == 0;
+		if (card && (!has_card || card_kinds == 0)) {
+			say("no card");
+			return 1;
+		}
 		window("Way");
 		if (strcmp(how, "hang") == 0) {
 			listen_for(300);

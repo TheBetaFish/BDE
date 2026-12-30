@@ -7,7 +7,7 @@
 #include <stdbool.h>
 
 enum { SERVE_PEERS = 48, SERVE_PIPES = 48, SERVE_FDS = SERVE_PEERS +
-	SERVE_PIPES + 1 };
+	SERVE_PEERS + SERVE_PIPES + 1 };
 
 void serve_start(void);
 void serve_stop(void);
@@ -18,5 +18,9 @@ void serve_shown(void);		/* a picture is on the screen */
 void serve_clipboard(void);	/* another text was copied */
 void serve_resized(void);	/* the screen has another size */
 bool serve_ask_all(void);	/* to close; true if any has a window */
+
+/* The graphics card can be used now, or not any more. */
+void serve_card(void);
+bool serve_needs_card(void);	/* a program's picture is only there */
 
 #endif

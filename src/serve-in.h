@@ -5,6 +5,7 @@
 #ifndef SERVE_IN_H
 #define SERVE_IN_H
 
+#include "gpu.h"
 #include "link.h"
 #include "shell.h"
 
@@ -15,7 +16,7 @@ enum type { T_NONE, T_DISPLAY, T_REGISTRY, T_CALLBACK, T_COMPOSITOR, T_REGION,
 	T_DATA_DEVICE, T_DATA_SOURCE, T_DATA_OFFER, T_WM_BASE, T_POSITIONER,
 	T_XDG_SURFACE, T_TOPLEVEL, T_POPUP, T_DECORATIONS, T_DECORATION,
 	T_SHAPES, T_SHAPE_DEVICE, T_KDE_DECORATIONS, T_KDE_DECORATION,
-	T_COUNT };
+	T_CARD_BUFFERS, T_CARD_PARAMS, T_CARD_FEEDBACK, T_COUNT };
 
 struct object {
 	uint32_t id;
@@ -35,6 +36,7 @@ union arg {
 };
 
 /* A program at the other end of a socket */
+enum { OFFERS = 128 };
 struct peer {
 	struct link link;
 	char name[64];
@@ -45,9 +47,10 @@ struct peer {
 	int nfds;
 	struct object **objects;	/* by their number */
 	uint32_t nobjects;
-	struct object *offers[32];	/* those that we numbered */
+	struct object *offers[OFFERS];	/* those that we numbered */
 	struct surf *surfs;
 	uint32_t pinged, ponged;
+	int fence;		/* read on when this file can be read; or -1 */
 };
 
 /* Memory of theirs. It's read with pread and never mapped: they could make it
@@ -58,7 +61,9 @@ struct pool {
 };
 struct buffer {
 	struct object *o;	/* NULL once they don't need it */
-	struct pool *pool;
+	struct pool *pool;	/* or NULL: it's on the graphics card */
+	struct share share;
+	struct card *card;	/* that, for us; NULL if there's none now */
 	int refs, offset, w, h, stride;
 	bool see_through;
 };
@@ -99,6 +104,9 @@ void selection_send(struct peer *p);	/* they have the keys now */
 struct area *area_copy(const struct area *a);
 
 /* From surfaces.c */
+/* What the card still has to finish before a commit makes sense, or -1 */
+int surf_fence(const struct surf *s);
+void surfs_card(void);		/* all of them, without the card or with it */
 struct surf *surf_new(struct object *o);
 void surf_free(struct surf *s);
 void surf_request(struct object *o, int what, const union arg *a);

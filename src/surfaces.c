@@ -2,6 +2,7 @@
 /* What Wayland programs show: their surfaces, what these are made into
  * (windows, menus, parts of others, pointers), and which of them gets the
  * mouse and the keys. */
+#include <sys/mman.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "gpu.h"
 #include "look.h"
 #include "programs.h"
 #include "serve.h"
@@ -36,6 +38,7 @@ struct surf {
 	struct state now, later;	/* later: waits for the parent */
 	bool waits;
 	struct surface *front;		/* a copy of their last picture */
+	struct buffer *held;		/* or the picture, on the card */
 	int scale, w, h;
 	bool input_set;
 	struct area *input;
@@ -249,20 +252,66 @@ surf_at(struct surf *s, int *x, int *y)
 
 /* ---- Drawing ---- */
 
-static void
-tree_draw(struct surf *s, struct surface *to, int x, int y)
+/* What a window is cut off by, if its corners are round */
+struct mask {
+	struct rect r;
+	float top, bottom;
+};
+
+/* A copy of a picture that's on the graphics card, if its pixels are in the plain
+ * order: for tests, which draw everything with the processor as well, and for
+ * when the card isn't used any more. */
+static struct surface *
+held_copy(const struct buffer *b)
 {
+	const struct share *from = b != NULL ? &b->share : NULL;
+	struct surface *s = NULL;
+	uint8_t *at;
+	off_t size;
+	int x, y;
+
+	if (from == NULL || from->n != 1 || from->order != 0 || (size = lseek(
+	    from->fd[0], 0, SEEK_END)) <= 0 || (uint64_t)size < from->offset[0]
+	    + (uint64_t)from->stride[0] * (uint64_t)from->h)
+		return NULL;
+	at = mmap(NULL, (size_t)size, PROT_READ, MAP_SHARED, from->fd[0], 0);
+	if (at == MAP_FAILED)
+		return NULL;
+	s = surface_new(from->w, from->h);
+	for (y = 0; s != NULL && y < s->h; y++) {
+		memcpy(s->px + (size_t)y * s->stride, at + from->offset[0] +
+		    (size_t)y * from->stride[0], (size_t)s->w * 4);
+		/* XR24 has nothing in its highest byte. */
+		for (x = 0; x < s->w && from->format == 0x34325258; x++)
+			s->px[(size_t)y * s->stride + x] |= 0xff000000;
+	}
+	munmap(at, (size_t)size);
+	return s;
+}
+
+static void
+tree_draw(struct surf *s, struct surface *to, int x, int y,
+    const struct mask *m)
+{
+	struct rect at = { x, y, s->w, s->h };
+	struct surface *copy = NULL;
 	struct surf *k;
 
 	for (k = s->kids; k != NULL; k = k->kin)
 		if (k->under)
-			tree_draw(k, to, x + k->x, y + k->y);
-	if (s->front != NULL)
-		blit_stretched(to, s->front, (struct rect){ x, y, s->w,
-		    s->h }, 255);
+			tree_draw(k, to, x + k->x, y + k->y, m);
+	if (s->front != NULL && m != NULL)
+		gpu_masked(to, s->front, at, m->r, m->top, m->bottom);
+	else if (s->front != NULL && s->front->far && !to->far) {
+		copy = held_copy(s->held);
+		if (copy != NULL)
+			blit_stretched(to, copy, at, 255);
+		surface_free(copy);
+	} else if (s->front != NULL)
+		blit_stretched(to, s->front, at, 255);
 	for (k = s->kids; k != NULL; k = k->kin)
 		if (!k->under)
-			tree_draw(k, to, x + k->x, y + k->y);
+			tree_draw(k, to, x + k->x, y + k->y, m);
 }
 
 static void
@@ -284,7 +333,20 @@ window_paint(struct window *w, struct surface *s)
 			    0, i & 2 ? s->h - CORNER : 0, CORNER, CORNER });
 	}
 	g = geometry(sh);
-	tree_draw(sh->surf, s, -g.x, -g.y);
+	if (!window_lives(w))
+		tree_draw(sh->surf, s, -g.x, -g.y, NULL);
+}
+
+static void
+window_draw_live(struct window *w, struct surface *s, int x, int y,
+    struct rect r, float top, float bottom)
+{
+	struct shell *sh = w->data;
+	struct mask m = { r, top, bottom };
+	struct rect g = geometry(sh);
+
+	tree_draw(sh->surf, s, x - g.x, y - g.y, top > 0 || bottom > 0 ? &m :
+	    NULL);
 }
 
 static struct rect
@@ -319,7 +381,7 @@ overs_draw(struct shell *sh, struct window *w, struct surface *s, int x, int y)
 	if (window_shell(sh) == NULL || window_shell(sh)->window != w)
 		return;
 	shell_origin(sh, &px, &py);
-	tree_draw(sh->surf, s, x + px, y + py);
+	tree_draw(sh->surf, s, x + px, y + py, NULL);
 }
 
 static void
@@ -365,6 +427,17 @@ window_over_at(struct window *w, int x, int y)
 	return window_surf_at(w, &x, &y, true) != NULL;
 }
 
+/* This part of a window's area looks different now. */
+static void
+window_changed(struct window *w, struct rect r)
+{
+	r = rect_and(r, (struct rect){ 0, 0, w->w, w->h });
+	if (!window_lives(w))
+		window_dirty_part(w, r);
+	else if (!w->minimized)
+		damage(moved(r, window_area(w).x, window_area(w).y));
+}
+
 /* A part of this surface looks different now. */
 static void
 surf_dirty(struct surf *s, struct rect r)
@@ -382,8 +455,7 @@ surf_dirty(struct surf *s, struct rect r)
 	r = moved(r, x + ox, y + oy);
 	if (sh->popup == NULL) {
 		if (sh->window != NULL)
-			window_dirty_part(sh->window, rect_and(r, (struct
-			    rect){ 0, 0, sh->window->w, sh->window->h }));
+			window_changed(sh->window, r);
 		return;
 	}
 	w = sh->shown && window_shell(sh) != NULL ? window_shell(sh)->window :
@@ -778,6 +850,7 @@ window_gone(struct shell *sh)
 {
 	if (sh->window == NULL)
 		return;
+	window_keep(sh->window);
 	sh->window->data = NULL;
 	sh->window->cursor = NULL;
 	window_kill(sh->window);
@@ -899,7 +972,7 @@ static const struct app serve_app = {
 	.icon = ICON_APP, .paint = window_paint, .resized = window_resized,
 	.mouse = window_mouse, .focus = window_focus, .code = window_code,
 	.over = window_overs, .over_at = window_over_at,
-	.over_draw = window_overs_draw, .elsewhere = window_elsewhere,
+	.over_draw = window_overs_draw, .live = window_draw_live, .elsewhere = window_elsewhere,
 	.tick = window_ticked, .closing = window_closing,
 	.closed = window_closed,
 };
@@ -1141,7 +1214,7 @@ buffer_read(struct surf *s, const struct buffer *b, struct rect d)
 	struct surface *f = s->front;
 	int y, x;
 
-	if (f == NULL || f->w != b->w || f->h != b->h) {
+	if (f == NULL || f->far || f->w != b->w || f->h != b->h) {
 		if (cursor == s)
 			cursor = NULL;
 		f = surface_new(b->w, b->h);
@@ -1174,7 +1247,87 @@ buffer_read(struct surf *s, const struct buffer *b, struct rect d)
 			else if (row[x] < 0xff000000)
 				row[x] = color_possible(row[x]);
 	}
+	surface_touched(f, d);
 	return true;
+}
+
+int
+surf_fence(const struct surf *s)
+{
+	const struct buffer *b = s->now.buffer;
+	struct pollfd p = { b != NULL && b->pool == NULL ? b->share.fd[0] : -1,
+	    POLLIN, 0 };
+
+	/* Such a file can be read when nobody draws on it any more. */
+	return p.fd >= 0 && poll(&p, 1, 0) == 0 ? p.fd : -1;
+}
+
+/* The buffer that's on the screen now. The last one is theirs again; the card
+ * has finished with it, since it never works while we're here. */
+static void
+surf_hold(struct surf *s, struct buffer *b)
+{
+	struct buffer *old = s->held;
+
+	s->held = b;
+	if (old == b && old != NULL)
+		old->refs--;
+	else if (old != NULL)
+		buffer_release(old);
+}
+
+/* Show what they drew where it is, on the graphics card. */
+static void
+buffer_show(struct surf *s, struct buffer *b)
+{
+	struct surface *f;
+
+	if (gpu_on() && !gpu_alive(b->card)) {
+		gpu_forget(b->card);
+		b->card = gpu_import(&b->share);
+	}
+	f = gpu_alive(b->card) ? gpu_seen(b->card) : held_copy(b);
+	if (f == NULL)
+		f = surface_new(1, 1);
+	if (cursor == s)
+		cursor = NULL;
+	surface_free(s->front);
+	s->front = f;
+}
+
+void
+surfs_card(void)
+{
+	struct surf *s;
+	int i;
+
+	for (i = 0; i < SERVE_PEERS; i++)
+		for (s = peers[i] != NULL ? peers[i]->surfs : NULL; s != NULL;
+		    s = s->next)
+			if (s->held != NULL) {
+				bool was_cursor = cursor == s;
+
+				buffer_show(s, s->held);
+				if (was_cursor) {
+					cursor = s;
+					cursor_show();
+				}
+			}
+}
+
+bool
+serve_needs_card(void)
+{
+	struct surf *s;
+	int i;
+
+	for (i = 0; i < SERVE_PEERS; i++)
+		for (s = peers[i] != NULL ? peers[i]->surfs : NULL; s != NULL;
+		    s = s->next)
+			if (s->held != NULL && (s->held->share.order != 0 ||
+			    s->held->share.n != 1))
+				return true;
+	return false;
 }
 
 static void
@@ -1207,17 +1360,22 @@ state_apply(struct surf *s, struct state *st)
 				cursor = NULL;
 			surface_free(s->front);
 			s->front = NULL;
+			surf_hold(s, NULL);
 			s->w = s->h = 0;
 		} else {
 			struct buffer *b = st->buffer;
 
-			if (!buffer_read(s, b, d))
+			if (b->pool == NULL)
+				buffer_show(s, b);
+			else if (!buffer_read(s, b, d))
 				fail(s->o, 2, "its picture can't be read");
 			s->w = b->w / s->scale;
 			s->h = b->h / s->scale;
 			s->w = s->w < 1 ? 1 : s->w;
 			s->h = s->h < 1 ? 1 : s->h;
-			buffer_release(b);
+			surf_hold(s, b->pool == NULL ? b : NULL);
+			if (b->pool != NULL)
+				buffer_release(b);
 			st->buffer = NULL;
 		}
 	}
@@ -1350,7 +1508,7 @@ shell_commit(struct shell *sh)
 	}
 	is = geometry(sh);
 	if (memcmp(&was, &is, sizeof(is)) != 0)
-		window_dirty(w);
+		window_changed(w, (struct rect){ 0, 0, w->w, w->h });
 	if (sh->acked != sh->sent)
 		return;
 	if (sh->stale)
@@ -1470,6 +1628,7 @@ surf_free(struct surf *s)
 	state_clear(&s->now);
 	free(s->input);
 	surface_free(s->front);
+	surf_hold(s, NULL);
 	for (p = &s->peer->surfs; *p != s; p = &(*p)->next)
 		;
 	*p = s->next;

@@ -67,6 +67,11 @@ struct app {
 	struct rect (*over)(struct window *);
 	bool (*over_at)(struct window *, int x, int y);
 	void (*over_draw)(struct window *, struct surface *, int x, int y);
+	/* With a graphics card, draw it on the screen by itself instead of with
+	 * paint: x, y is where its area goes. It's cut off outside of a
+	 * rectangle that's rounded, if that's needed. */
+	void (*live)(struct window *, struct surface *, int x, int y,
+	    struct rect mask, float top_radius, float bottom_radius);
 	/* A mouse button was pressed, but not in there. */
 	void (*elsewhere)(struct window *);
 	/* A file to watch, and what to do when it has something to read. */
@@ -113,6 +118,7 @@ struct window {
 	struct rect part;		/* if it's dirty: what of it */
 	int64_t tick_at;		/* 0 is never */
 	struct surface *pic;		/* what it looks like, frame included */
+	struct surface *flat;		/* the same with what's live, or NULL */
 	struct motion motion;
 	unsigned used;			/* the last one used has the most */
 	bool whole;			/* maximized to all of the screen */
@@ -152,6 +158,10 @@ void window_menu(struct window *w);
 struct rect window_area(struct window *w);	/* the app's, on the screen */
 struct rect work_area(void);
 void windows_redraw(void);		/* all of them, frames too */
+/* Its app draws on the screen by itself now. */
+bool window_lives(const struct window *w);
+/* Its app is about to go, but the window still has to look like this. */
+void window_keep(struct window *w);
 
 /* Menus that open at the pointer. */
 struct item {
@@ -246,6 +256,11 @@ struct output {
 	void (*dispatch)(struct pollfd *, int);
 	int (*timeout)(void);	/* call dispatch after this many ms; or -1 */
 	void (*close)(void);
+	/* The screen may be on the graphics card. If this is set, it's shown
+	 * from there, and else it's copied from there first. */
+	bool far;
+	uint64_t device;	/* the card that's best for that, or 0 */
+	void (*card)(void);	/* a card can be used now, or not any more */
 	int interval;		/* the least time between pictures, in ms */
 	bool check;		/* that nothing was left out, for tests */
 };
@@ -266,6 +281,7 @@ unsigned input_mods(bool *caps);
 void input_lost(void);		/* no keys and buttons are held any more */
 void output_resized(int w, int h);
 void output_redraw(void);
+const char *card_name(void);	/* the graphics card that draws, or NULL */
 const struct surface *output_picture(void);
 void screenshot(void);
 void desk_settings(void);	/* they have changed */

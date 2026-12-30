@@ -169,6 +169,8 @@ rows_spread(void (*rows)(void *, int, int), void *arg, int from, int to,
 }
 #endif
 
+const struct painter *painter;
+
 static int64_t
 area(struct rect r)
 {
@@ -215,9 +217,17 @@ surface_view(struct surface *s, struct rect r)
 	v.clip = rect_and(r, s->clip);
 	v.clip.x -= r.x;
 	v.clip.y -= r.y;
-	v.owned = false;
+	v.owned = v.far = false;
 	v.sums = NULL;
+	v.card = NULL;
 	return v;
+}
+
+void
+surface_touched(struct surface *s, struct rect r)
+{
+	if (s->card != NULL && !s->far)
+		painter->touched(s, r);
 }
 
 struct rect
@@ -234,6 +244,8 @@ surface_free(struct surface *s)
 {
 	if (s == NULL)
 		return;
+	if (s->card != NULL)
+		painter->forget(s->card);
 	if (s->owned)
 		free(s->px);
 	free(s->sums);
@@ -428,6 +440,10 @@ gradient(struct surface *s, struct rect r, uint32_t top, uint32_t bottom)
 	struct work w = { .to = s, .r = r, .c = rect_and(r, s->clip),
 	    .top = top, .bottom = bottom };
 
+	if (s->far) {
+		painter->round(s, r, 0, 0, 0, top, bottom);
+		return;
+	}
 	spread(gradient_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) / 2);
 }
 
@@ -485,6 +501,10 @@ round_fill(struct surface *s, struct rect r, float tr, float br, uint32_t top,
 	    .top = top, .bottom = bottom, .tr = tr, .br = br,
 	    .edge = (int)ceilf(tr > br ? tr : br) + 1 };
 
+	if (s->far) {
+		painter->round(s, r, tr, br, 0, top, bottom);
+		return;
+	}
 	spread(round_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
 }
 
@@ -495,6 +515,10 @@ round_line(struct surface *s, struct rect r, float tr, float br, float width,
 	struct rect c = rect_and(r, s->clip);
 	int x, y, edge = (int)ceilf((tr > br ? tr : br) + width) + 1;
 
+	if (s->far) {
+		painter->round(s, r, tr, br, width, color, color);
+		return;
+	}
 	for (y = c.y; y < c.y + c.h; y++) {
 		uint32_t *row = s->px + (size_t)y * s->stride;
 		bool ends = y - r.y < edge || r.y + r.h - 1 - y < edge;
@@ -648,6 +672,10 @@ shadow(struct surface *s, struct rect r, float blur, uint32_t color,
 
 	if (rect_empty(w.c) || rect_contains(hole, w.c))
 		return;
+	if (s->far) {
+		painter->shadow(s, r, blur, color, all, hole);
+		return;
+	}
 	/* A blurred rectangle is one blurred edge times the other. */
 	across = malloc(sizeof(*across) * w.c.w);
 	if (across == NULL)
@@ -882,12 +910,25 @@ blit_work(struct surface *dst, struct surface *src, struct rect from, int x,
 	    y + r.y - from.y, r.w, r.h }, dst->clip) };
 }
 
+/* Has it been done on the graphics card, or can't it be done here? */
+static bool
+far_away(const struct work *w, bool opaque)
+{
+	struct surface *f = w->from;
+
+	if (w->to->far)
+		painter->picture(w->to, f, (struct rect){ w->x, w->y, f->w,
+		    f->h }, w->c, w->a, opaque);
+	return w->to->far || f->far;
+}
+
 void
 blit(struct surface *dst, struct surface *src, struct rect from, int x, int y)
 {
 	struct work w = blit_work(dst, src, from, x, y, 256);
 
-	spread(blit_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
+	if (!far_away(&w, false))
+		spread(blit_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
 }
 
 void
@@ -896,7 +937,8 @@ blit_opaque(struct surface *dst, struct surface *src, struct rect from, int x,
 {
 	struct work w = blit_work(dst, src, from, x, y, 256);
 
-	spread(copy_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) / 3);
+	if (!far_away(&w, true))
+		spread(copy_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) / 3);
 }
 
 void
@@ -905,7 +947,8 @@ blit_alpha(struct surface *dst, struct surface *src, int x, int y, int alpha)
 	struct work w = blit_work(dst, src, (struct rect){ 0, 0, src->w,
 	    src->h }, x, y, alpha + (alpha >> 7));
 
-	spread(blit_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
+	if (!far_away(&w, false))
+		spread(blit_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c));
 }
 
 static void
@@ -961,7 +1004,9 @@ blit_stretched(struct surface *dst, struct surface *src, struct rect to,
 
 	if (to.w == src->w && to.h == src->h)
 		blit_alpha(dst, src, to.x, to.y, alpha);
-	else if (!rect_empty(to))
+	else if (!rect_empty(to) && dst->far)
+		painter->picture(dst, src, to, w.c, w.a, false);
+	else if (!rect_empty(to) && !src->far)
 		spread(stretch_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) * 3);
 }
 

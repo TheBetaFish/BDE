@@ -93,6 +93,9 @@ static const char *const requests[T_COUNT][MOST_REQUESTS + 1] = {
 	[T_SHAPE_DEVICE] = { "", "uu" },
 	[T_KDE_DECORATIONS] = { "nS" },
 	[T_KDE_DECORATION] = { "", "u" },
+	[T_CARD_BUFFERS] = { "", "n", "n", "nS" },
+	[T_CARD_PARAMS] = { "", "huuuuu", "iiuu", "niiuu" },
+	[T_CARD_FEEDBACK] = { "" },
 };
 
 static enum type
@@ -118,8 +121,21 @@ static const struct {
 	{ "zxdg_decoration_manager_v1", 1, T_DECORATIONS },
 	{ "wp_cursor_shape_manager_v1", 1, T_SHAPES },
 	{ "org_kde_kwin_server_decoration_manager", 1, T_KDE_DECORATIONS },
+	{ "zwp_linux_dmabuf_v1", 4, T_CARD_BUFFERS },
 };
 enum { GLOBALS = sizeof(globals) / sizeof(*globals) };
+
+/* 0 if it isn't offered now. The last version tells which graphics card it is,
+ * so that has to be known. */
+static int
+global_version(int i)
+{
+	const struct kind *kinds;
+
+	if (globals[i].type == T_CARD_BUFFERS)
+		return gpu_kinds(&kinds) == 0 ? 0 : gpu_device() == 0 ? 3 : 4;
+	return globals[i].version;
+}
 
 uint32_t
 serial_next(void)
@@ -315,7 +331,7 @@ static struct object *
 object_find(struct peer *p, uint32_t id)
 {
 	if (id >= OURS)
-		return id - OURS < 32 ? p->offers[id - OURS] : NULL;
+		return id - OURS < OFFERS ? p->offers[id - OURS] : NULL;
 	return id < p->nobjects ? p->objects[id] : NULL;
 }
 
@@ -344,11 +360,19 @@ pool_release(struct pool *m)
 void
 buffer_release(struct buffer *b)
 {
-	if (b->o != NULL)
+	int i;
+
+	/* The object is one of those who need it. */
+	if (--b->refs == 1 && b->o != NULL)
 		event(b->o, 0, "");
-	if (--b->refs > 0)
+	if (b->refs > 0)
 		return;
-	pool_release(b->pool);
+	if (b->pool != NULL)
+		pool_release(b->pool);
+	else
+		for (i = 0; i < b->share.n; i++)
+			close(b->share.fd[i]);
+	gpu_forget(b->card);
 	free(b);
 }
 
@@ -414,6 +438,193 @@ pool_request(struct object *o, int what, const union arg *a)
 		if (b->o == NULL)
 			buffer_release(b);
 	}
+}
+
+/* ---- Pictures that stay on the graphics card ---- */
+
+struct params {
+	struct share share;
+	bool used;
+};
+
+static int table = -1;			/* a file with all kinds */
+
+void
+serve_card(void)
+{
+	if (table >= 0)
+		close(table);
+	table = -1;
+	surfs_card();
+}
+
+static void
+params_free(struct params *p)
+{
+	int i;
+
+	for (i = 0; i < SHARE_PLANES; i++)
+		if (p->share.fd[i] >= 0)
+			close(p->share.fd[i]);
+	free(p);
+}
+
+/* What the card can show, and which card it is */
+static void
+feedback_send(struct object *o)
+{
+	const struct kind *kinds;
+	uint64_t device = gpu_device();
+	uint16_t which[2048];
+	uint32_t number[2];
+	int n = gpu_kinds(&kinds), i, fd;
+	size_t size = (size_t)n * sizeof(*kinds);
+
+	if (table < 0) {
+		table = memfd_create("bde-kinds", MFD_CLOEXEC |
+		    MFD_ALLOW_SEALING);
+		if (table < 0 || write(table, kinds, size) != (ssize_t)size) {
+			fail(o, 0, "no memory for the kinds of pictures");
+			return;
+		}
+		(void)fcntl(table, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW |
+		    F_SEAL_WRITE | F_SEAL_SEAL);
+	}
+	fd = dup(table);
+	if (fd < 0 || n > 2046) {
+		fail(o, 0, "too many files are open");
+		return;
+	}
+	for (i = 0; i < n; i++)
+		which[i] = (uint16_t)i;
+	which[n] = (uint16_t)(n > 0 ? n - 1 : 0);	/* for an odd number */
+	memcpy(number, &device, sizeof(number));
+	event(o, 1, "hu", fd, (uint32_t)size);
+	event(o, 2, "a", 2, number);
+	event(o, 4, "a", 2, number);
+	event(o, 6, "u", 0);
+	event(o, 5, "a", (n + 1) / 2, (const uint32_t *)(const void *)which);
+	event(o, 3, "");
+	event(o, 0, "");
+}
+
+/* What's in the parameters becomes a buffer. */
+static void
+params_done(struct object *o, uint32_t id, int w, int h, uint32_t format,
+    uint32_t flags)
+{
+	struct params *p = o->data;
+	struct object *made;
+	struct buffer *b;
+	int i, slot;
+
+	if (p->used || p->share.n == 0) {
+		fail(o, p->used ? 0 : 3, "a picture on the graphics card "
+		    "isn't complete");
+		return;
+	}
+	for (i = 0; i < p->share.n; i++)
+		if (p->share.fd[i] < 0) {
+			fail(o, 3, "a part of a picture is missing");
+			return;
+		}
+	if (w <= 0 || h <= 0) {
+		fail(o, 5, "a picture has no size");
+		return;
+	}
+	b = calloc(1, sizeof(*b));
+	if (b == NULL) {
+		fail(o->peer->objects[1], 2, "no memory");
+		return;
+	}
+	p->share.w = w;
+	p->share.h = h;
+	p->share.format = format;
+	*b = (struct buffer){ .refs = 1, .w = w, .h = h, .share = p->share };
+	p->used = true;
+	for (i = 0; i < SHARE_PLANES; i++)
+		p->share.fd[i] = -1;	/* they're the buffer's now */
+	b->card = flags == 0 ? gpu_import(&b->share) : NULL;
+	/* If the card is gone it's no fault of theirs. */
+	if (b->card == NULL && (gpu_on() || w > 16384 || h > 16384)) {
+		buffer_release(b);
+		if (id == 0)
+			event(o, 1, "");
+		else
+			fail(o, 7, "a picture on the graphics card can't be "
+			    "used");
+		return;
+	}
+	if (id != 0) {
+		b->o = object_new(o, id, T_BUFFER, b);
+		if (b->o == NULL)
+			buffer_release(b);
+		return;
+	}
+	for (slot = 0; slot < OFFERS && o->peer->offers[slot] != NULL; slot++)
+		;
+	made = slot < OFFERS ? calloc(1, sizeof(*made)) : NULL;
+	if (made == NULL) {
+		buffer_release(b);
+		event(o, 1, "");
+		return;
+	}
+	*made = (struct object){ .id = OURS + (uint32_t)slot,
+	    .type = T_BUFFER, .version = 1, .peer = o->peer, .data = b };
+	b->o = o->peer->offers[slot] = made;
+	event(o, 0, "o", made);
+}
+
+static void
+card_request(struct object *o, int what, const union arg *a)
+{
+	struct params *p;
+	struct object *made;
+	uint32_t i;
+
+	if (what == 0) {
+		if (o->type == T_CARD_PARAMS)
+			params_free(o->data);
+		object_free(o);
+		return;
+	}
+	if (o->type == T_CARD_BUFFERS && what == 1) {
+		p = calloc(1, sizeof(*p));
+		if (p == NULL) {
+			fail(o->peer->objects[1], 2, "no memory");
+			return;
+		}
+		for (i = 0; i < SHARE_PLANES; i++)
+			p->share.fd[i] = -1;
+		if (object_new(o, a[0].u, T_CARD_PARAMS, p) == NULL)
+			free(p);
+		return;
+	}
+	if (o->type == T_CARD_BUFFERS) {
+		made = object_new(o, a[0].u, T_CARD_FEEDBACK, NULL);
+		if (made != NULL)
+			feedback_send(made);
+		return;
+	}
+	p = o->data;
+	if (what != 1) {
+		params_done(o, what == 2 ? 0 : a[0].u, a[what - 2].i,
+		    a[what - 1].i, a[what].u, a[what + 1].u);
+		return;
+	}
+	i = a[1].u;
+	if (p->used || i >= SHARE_PLANES || p->share.fd[i] >= 0) {
+		close(a[0].i);
+		fail(o, p->used ? 0 : i >= SHARE_PLANES ? 1 : 2, "a part of a "
+		    "picture isn't right");
+		return;
+	}
+	p->share.fd[i] = a[0].i;
+	p->share.offset[i] = a[2].u;
+	p->share.stride[i] = a[3].u;
+	p->share.order = (uint64_t)a[4].u << 32 | a[5].u;
+	if ((int)i >= p->share.n)
+		p->share.n = (int)i + 1;
 }
 
 /* ---- Copying and pasting ---- */
@@ -497,9 +708,9 @@ selection_send(struct peer *p)
 
 		if (o == NULL || o->type != T_DATA_DEVICE)
 			continue;
-		for (slot = 0; slot < 32 && p->offers[slot] != NULL; slot++)
+		for (slot = 0; slot < OFFERS && p->offers[slot] != NULL; slot++)
 			;
-		if (slot == 32 || (selection == NULL &&
+		if (slot == OFFERS || (selection == NULL &&
 		    clipboard_get()[0] == '\0')) {
 			event(o, 5, "u", 0);
 			continue;
@@ -672,8 +883,9 @@ static void
 registry_bind(struct object *o, const union arg *a)
 {
 	uint32_t i = a[0].u - 1;
+	const struct kind *kinds;
 	struct object *made;
-	int k;
+	int k, n;
 
 	if (i >= GLOBALS || strcmp(a[1].s, globals[i].name) != 0 || a[2].u ==
 	    0 || a[2].u > (uint32_t)globals[i].version) {
@@ -699,6 +911,16 @@ registry_bind(struct object *o, const union arg *a)
 		break;
 	case T_KDE_DECORATIONS:
 		event(made, 0, "u", 2);
+		break;
+	case T_CARD_BUFFERS:
+		n = made->version < 4 ? gpu_kinds(&kinds) : 0;
+		for (k = 0; k < n; k++)
+			if (made->version == 3)
+				event(made, 1, "uuu", kinds[k].format,
+				    (uint32_t)(kinds[k].order >> 32),
+				    (uint32_t)kinds[k].order);
+			else if (kinds[k].order == 0)
+				event(made, 0, "u", kinds[k].format);
 		break;
 	default:
 		break;
@@ -761,8 +983,9 @@ small_request(struct object *o, int what, const union arg *a, int fd)
 			return;
 		}
 		for (i = 0; i < GLOBALS; i++)
-			event(made, 0, "usu", i + 1, globals[i].name,
-			    globals[i].version);
+			if (global_version((int)i) > 0)
+				event(made, 0, "usu", i + 1, globals[i].name,
+				    global_version((int)i));
 		return;
 	case T_COMPOSITOR:
 		if (what == 0) {
@@ -863,6 +1086,9 @@ handle(struct object *o, int what, const union arg *a, int fd)
 	case T_KDE_DECORATIONS: case T_KDE_DECORATION:
 		kde_request(o, what, a);
 		break;
+	case T_CARD_BUFFERS: case T_CARD_PARAMS: case T_CARD_FEEDBACK:
+		card_request(o, what, a);
+		break;
 	default:
 		small_request(o, what, a, fd);
 	}
@@ -946,6 +1172,39 @@ message(struct peer *p, uint32_t id, int what, const uint32_t *w, uint32_t n)
 	handle(o, what, a, fd);
 }
 
+/* Do what they have said, as far as it has come. */
+static void
+messages(struct peer *p)
+{
+	size_t at = 0;
+
+	while (!p->link.broken && p->nin - at >= 8) {
+		uint32_t head[2], size;
+		struct object *o;
+
+		memcpy(head, p->in + at, 8);
+		size = head[1] >> 16;
+		if (size < 8 || size % 4 != 0) {
+			fail(p->objects[1], 1, "a message has an impossible "
+			    "size");
+			return;
+		}
+		if (p->nin - at < size)
+			break;
+		/* A picture is shown when it's finished. All that they say
+		 * after it waits as well, so that it stays in order. */
+		o = object_find(p, head[0]);
+		if (o != NULL && o->type == T_SURFACE && (head[1] & 0xffff) ==
+		    6 && (p->fence = surf_fence(o->data)) >= 0)
+			break;
+		message(p, head[0], (int)(head[1] & 0xffff), (const uint32_t *)
+		    (const void *)(p->in + at + 8), size / 4 - 2);
+		at += size;
+	}
+	memmove(p->in, p->in + at, p->nin - at);
+	p->nin -= at;
+}
+
 static void
 receive(struct peer *p)
 {
@@ -957,7 +1216,6 @@ receive(struct peer *p)
 	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1,
 	    .msg_control = &control, .msg_controllen = sizeof(control) };
 	struct cmsghdr *c;
-	size_t at = 0;
 	ssize_t n = recvmsg(p->link.fd, &m, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 
 	if (n < 0 && (errno == EAGAIN || errno == EINTR))
@@ -985,24 +1243,7 @@ receive(struct peer *p)
 		}
 	}
 	p->nin += (size_t)n;
-	while (!p->link.broken && p->nin - at >= 8) {
-		uint32_t head[2], size;
-
-		memcpy(head, p->in + at, 8);
-		size = head[1] >> 16;
-		if (size < 8 || size % 4 != 0) {
-			fail(p->objects[1], 1, "a message has an impossible "
-			    "size");
-			return;
-		}
-		if (p->nin - at < size)
-			break;
-		message(p, head[0], (int)(head[1] & 0xffff), (const uint32_t *)
-		    (const void *)(p->in + at + 8), size / 4 - 2);
-		at += size;
-	}
-	memmove(p->in, p->in + at, p->nin - at);
-	p->nin -= at;
+	messages(p);
 }
 
 /* ---- Connections ---- */
@@ -1033,13 +1274,19 @@ peer_drop(struct peer *p)
 		case T_DATA_SOURCE:
 			source_free(o);
 			break;
+		case T_CARD_PARAMS:
+			params_free(o->data);
+			break;
 		default:
 			break;
 		}
 		free(o);
 	}
-	for (k = 0; k < 32; k++)
+	for (k = 0; k < OFFERS; k++) {
+		if (p->offers[k] != NULL && p->offers[k]->type == T_BUFFER)
+			buffer_gone(p->offers[k]->data);
 		free(p->offers[k]);
+	}
 	for (k = 0; k < p->nfds; k++)
 		close(p->fds[k]);
 	if (p->failed)
@@ -1071,6 +1318,7 @@ connect_new(void)
 		return;
 	}
 	p->link.fd = fd;
+	p->fence = -1;
 	p->in = malloc(MESSAGE_MOST * 2);
 	p->objects = calloc(64, sizeof(*p->objects));
 	if (p->objects != NULL)
@@ -1123,6 +1371,9 @@ serve_stop(void)
 	if (listener >= 0)
 		close(listener);
 	listener = -1;
+	if (table >= 0)
+		close(table);
+	table = -1;
 	if (path[0] != '\0')
 		unlink(path);
 	path[0] = '\0';
@@ -1143,8 +1394,10 @@ serve_fds(struct pollfd *fds)
 			peer_drop(p);
 			continue;
 		}
-		fds[n++] = (struct pollfd){ p->link.fd, (short)(POLLIN |
-		    (p->link.nout > 0 ? POLLOUT : 0)), 0 };
+		fds[n++] = (struct pollfd){ p->link.fd, (short)((p->fence < 0 ?
+		    POLLIN : 0) | (p->link.nout > 0 ? POLLOUT : 0)), 0 };
+		if (p->fence >= 0)
+			fds[n++] = (struct pollfd){ p->fence, POLLIN, 0 };
 	}
 	for (i = 0; i < SERVE_PIPES; i++)
 		if (pipes[i].fd != 0)
@@ -1168,10 +1421,19 @@ serve_dispatch(const struct pollfd *fds, int n)
 			continue;
 		}
 		for (k = 0; k < SERVE_PEERS; k++)
-			if (peers[k] != NULL && peers[k]->link.fd == fds[i].fd)
+			if (peers[k] != NULL && (peers[k]->link.fd ==
+			    fds[i].fd || peers[k]->fence == fds[i].fd))
 				break;
+		if (k < SERVE_PEERS && peers[k]->fence == fds[i].fd) {
+			peers[k]->fence = -1;
+			messages(peers[k]);
+			continue;
+		}
 		if (k < SERVE_PEERS) {
-			if (fds[i].revents & ~POLLOUT)
+			if (peers[k]->fence >= 0 && (fds[i].revents &
+			    ~POLLOUT))
+				peers[k]->link.broken = true;
+			else if (fds[i].revents & ~POLLOUT)
 				receive(peers[k]);
 			continue;
 		}

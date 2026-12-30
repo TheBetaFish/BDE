@@ -11,11 +11,11 @@ SRCS	= src/main.c src/desk.c src/shell.c src/ui.c src/look.c src/wall.c \
 	  src/terminal.c src/files.c src/editor.c src/paint.c src/small.c \
 	  src/config.c src/calculator.c src/monitor.c src/mines.c \
 	  src/link.c src/clients.c src/serve.c src/surfaces.c src/keymap.c \
-	  src/programs.c src/console.c src/wayland.c src/script.c
+	  src/programs.c src/gpu.c src/console.c src/wayland.c src/script.c
 HDRS	= src/desk.h src/gfx.h src/keys.h src/look.h src/settings.h \
 	  src/shell.h src/wall.h src/space.h src/color.h src/link.h \
 	  src/clients.h src/serve.h src/serve-in.h src/keymap.h \
-	  src/programs.h lib/bde-wire.h
+	  src/programs.h src/gpu.h src/vk.h src/shaders.h lib/bde-wire.h
 
 # What apps need: the protocol, drawing and letters
 LIBS	= lib/libbde.a

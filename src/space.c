@@ -4,12 +4,16 @@
  * spheres with a height for every direction, so they can be turned any way. */
 #include <math.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "color.h"
+#include "gpu.h"
 #include "space.h"
+
+bool space_here;
 
 enum { ROCKS = 15, SHAPES = 4, TILES = 8, MOON = SHAPES - 1 };
 enum { WAS_MOST = ROCKS + 1 };
@@ -57,6 +61,9 @@ struct space {
 	int64_t turned;			/* when the planet was drawn */
 	int turn_each;
 	bool drawn;
+	struct gpu_planet *planet;	/* the same on the graphics card */
+	int shape_at[SHAPES];
+	struct surface *star;		/* the one that falls */
 };
 
 static struct place
@@ -976,6 +983,113 @@ moment_at(struct space *s, struct surface *to, int64_t ms)
 	return m;
 }
 
+/* ---- The same on the graphics card ---- */
+
+void
+space_far(struct space *s)
+{
+	struct gpu_shapes all = { .n = 0 };
+	struct gpu_spot *spots;
+	struct bump *skin;
+	float *high;
+	size_t n = (size_t)s->w * (s->h - s->top), k;
+	int i;
+
+	gpu_planet_free(s->planet);
+	s->planet = NULL;
+	s->drawn = false;
+	if (!gpu_on())
+		return;
+	for (i = 0; i < SHAPES; i++) {
+		s->shape_at[i] = all.n;
+		all.n += (s->shapes[i].n + 2) * (s->shapes[i].n + 2);
+	}
+	spots = malloc(sizeof(*spots) * (n + s->w));
+	high = malloc(sizeof(*high) * all.n);
+	skin = malloc(sizeof(*skin) * all.n);
+	if (spots != NULL && high != NULL && skin != NULL) {
+		for (k = 0; k < n; k++) {
+			const struct spot *p = &s->spots[k];
+
+			spots[k] = (struct gpu_spot){ p->lon, p->lat, p->seen,
+			    p->lit };
+		}
+		memset(spots + n, 0, sizeof(*spots) * s->w);
+		for (i = 0; i < SHAPES; i++) {
+			const struct shape *p = &s->shapes[i];
+
+			k = (size_t)(p->n + 2) * (p->n + 2);
+			memcpy(high + s->shape_at[i], p->high, k *
+			    sizeof(*high));
+			memcpy(skin + s->shape_at[i], p->skin, k *
+			    sizeof(*skin));
+		}
+		all.high = high;
+		all.skin = &skin[0].x;
+		s->planet = gpu_planet_new(s->still, spots, s->top, s->map,
+		    s->tw, s->th, &all);
+	}
+	free(spots);
+	free(high);
+	free(skin);
+}
+
+static void
+moment_far(const struct moment *m)
+{
+	const struct space *s = m->s;
+	struct rect fall = m->fall.box;
+	int i;
+
+	gpu_planet_draw(s->planet, m->to, m->r, m->turn, s->shift);
+	for (i = 0; i < 2 * ROCKS; i++) {
+		const struct seen *o = &m->seen[i % ROCKS];
+		int which = (int)(o->shape - s->shapes), k;
+		struct gpu_rock r = {
+			.at = { o->x, o->y, o->r, s->at.radius },
+			.planet = { s->at.cx, s->at.cy },
+			.how = (o->moon ? 1 : 0) | (o->behind ? 2 : 0) |
+			    (s->sunrise ? 4 : 0),
+			.shape = (uint32_t)s->shape_at[which] |
+			    (uint32_t)o->shape->n << 24 };
+
+		if (o->behind != (i < ROCKS) || rect_empty(rect_and(o->box,
+		    m->r)))
+			continue;
+		for (k = 0; k < 3; k++)
+			memcpy(r.turned[k], o->m[k], sizeof(o->m[k]));
+		r.turned[0][3] = o->lx;
+		r.turned[1][3] = o->ly;
+		r.turned[2][3] = o->lz;
+		gpu_rock_draw(s->planet, m->to, rect_and(o->box, m->r), &r);
+	}
+	if (s->star != NULL)
+		painter->picture(m->to, s->star, fall, m->r, 256, false);
+}
+
+/* It's small and seldom there, so it's drawn here and copied. */
+static void
+star_draw(struct space *s, const struct moment *m)
+{
+	struct rect box = m->fall.box;
+	struct surface shifted;
+	struct moment one = *m;
+	int y;
+
+	surface_free(s->star);
+	s->star = rect_empty(box) ? NULL : surface_new(box.w, box.h);
+	if (s->star == NULL)
+		return;
+	for (y = 0; y < box.h; y++) {
+		/* A row that begins where the screen does */
+		shifted = *s->star;
+		shifted.px += (ptrdiff_t)y * s->star->stride - box.x;
+		shifted.stride = 0;
+		one.to = &shifted;
+		fall_row(&one, box.y + y, box.x, box.x + box.w);
+	}
+}
+
 int
 space_draw(struct space *s, struct surface *to, int64_t ms,
     bool (*hidden)(struct rect), struct region *changed)
@@ -991,6 +1105,8 @@ space_draw(struct space *s, struct surface *to, int64_t ms,
 	if (turns)
 		s->turned = ms;
 	m = moment_at(s, to, ms);
+	if (s->planet != NULL)
+		star_draw(s, &m);
 	clock_gettime(CLOCK_MONOTONIC, &begin);
 
 	s->left.n = 0;
@@ -1020,12 +1136,21 @@ space_draw(struct space *s, struct surface *to, int64_t ms,
 	/* Some may overlap. Each one is drawn from nothing, so it's fine. */
 	for (i = 0; i < now.n; i++) {
 		m.r = now.r[i];
-		rows_spread(moment_rows, &m, m.r.y, m.r.y + m.r.h, (int64_t)
-		    m.r.w * m.r.h * (m.r.y + m.r.h > s->top ? 5 : 2));
+		if (s->planet != NULL)
+			moment_far(&m);
+		if (s->planet == NULL || space_here)
+			rows_spread(moment_rows, &m, m.r.y, m.r.y + m.r.h,
+			    (int64_t)m.r.w * m.r.h * (m.r.y + m.r.h > s->top ?
+			    5 : 2));
 		if (changed != NULL)
 			region_add(changed, m.r);
 	}
 	s->drawn = true;
+	/* The card is fast enough to take each step with the screen. */
+	if (s->planet != NULL) {
+		s->turn_each = 0;
+		return now.n > 0 ? 0 : 50;
+	}
 	if (turns) {
 		clock_gettime(CLOCK_MONOTONIC, &end);
 		i = (int)((end.tv_sec - begin.tv_sec) * 1000 + (end.tv_nsec -
@@ -1098,6 +1223,8 @@ space_free(struct space *s)
 		free(s->shapes[i].high);
 		free(s->shapes[i].skin);
 	}
+	gpu_planet_free(s->planet);
+	surface_free(s->star);
 	surface_free(s->still);
 	free(s->spots);
 	free(s->map);

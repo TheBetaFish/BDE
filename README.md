@@ -4,9 +4,9 @@ The desktop environment of [bryairBSD](https://github.com/TheBetaFish/bryairBSD)
 from scratch in C and released under the Zero Clause BSD license (0BSD): do
 what you like with it, no conditions.
 
-It doesn't use OpenGL, Vulkan, X, libwayland or any library beyond the system's
-own. The processor draws everything, and all of the following is this project's
-own code:
+The graphics card draws it, by Vulkan, and where there's none that can be used,
+the processor does. It doesn't need OpenGL, X, libwayland or any library beyond
+the system's own, and all of the following is this project's own code:
 
 - windows with shadows and animations, which can be moved, resized, snapped to
   halves and quarters of the screen, maximized, minimized and kept above others
@@ -33,7 +33,8 @@ It's at an early stage. See "What's missing" below.
     git clone https://github.com/TheBetaFish/BDE.git && cd BDE
 
 On Linux it opens as a window on your own Wayland desktop. You need a C
-compiler and make, and nothing else:
+compiler and make, and nothing else. It uses the graphics card if the system's
+Vulkan is there (`libvulkan.so.1`, and the card's driver):
 
     make && ./bryair-desktop
 
@@ -54,6 +55,8 @@ Right-click the background, or press Super+I. There are light and dark colors,
 eight highlight colors, square or round corners, the speed of animations, the
 place, size and look of the bar, what's kept in it, the clock, which side a
 window's buttons are on, the mouse and the keyboard, and the terminal's colors.
+Settings, Look, "Use the graphics card" is there if there's a card to use.
+
 It's all kept in `~/.config/bryair-desktop/settings`, which is plain text.
 
 On bryairBSD, what the desktop and the apps print goes to
@@ -133,23 +136,28 @@ Everything that's started here finds it by itself. These have been tried:
 Chromium, the demos of GTK 3 and 4, a Qt 5 program, the terminal foot, a Vulkan
 program that draws with the processor, and BDE itself in one of its own windows.
 
+Programs that draw with the graphics card can leave their pictures there: they
+aren't copied on their way to the screen (`linux-dmabuf`). That's tested with
+shared memory in a virtual machine, and needs trying on many more real cards.
+
 What it can: windows, with BDE's frame if they don't draw their own; menus;
 parts of windows; mouse, wheel and keys; pointers; copy and paste, also with
 BDE's own apps; maximizing, the full screen; asking to close, and ending what
 doesn't answer.
 
-What it can't yet: dragging things from one program to another; pictures that
-stay on the graphics card, so programs draw with the processor; pasting with the
-middle button; touch screens; writing with an input method. Programs that only
-know X11 don't open at all.
+What it can't yet: dragging things from one program to another; pasting with the
+middle button; touch screens; writing with an input method. It waits for a
+picture that the card hasn't finished only if the card's driver says so by
+itself (`linux-drm-syncobj` isn't there yet). Programs that only know X11 don't
+open at all.
 
-A program can't disturb the others: what it sends is checked, its pictures are
-copied before they're used, and it only gets keys that are meant for it. It is
-disconnected when it breaks the rules.
+A program can't disturb the others: what it sends is checked, and it only gets
+keys that are meant for it. It is disconnected when it breaks the rules.
 
 ## What's missing
 
-- Vulkan and OpenGL with the graphics card, which needs a driver for it first
+- the graphics card on bryairBSD, which needs a driver for it first, and then a
+  way to the screen that doesn't go through the console
 - programs made for X11
 - running it as a normal user, and a login screen
 - keyboard layouts other than US, and typing accents (they can be pasted)
@@ -159,12 +167,26 @@ disconnected when it breaks the rules.
 
 ## How it draws
 
-Big things are drawn in bands, by a thread for each of the processor's cores (up
+With a graphics card, the screen is a picture on the card. What's in a window or
+a menu is still painted by the processor, since that rarely changes, and only
+the changed parts of it are sent to the card. Putting it all together, with
+shadows, animations and the turning planet, is the card's work. On another
+Wayland desktop the finished picture stays on the card, too, if both can use the
+same kind of memory. If the card stops working, the processor goes on from
+there. `src/gpu.c` has all of it, and `src/vk.h` what it needs of Vulkan, from
+bryairBSD's own headers. `src/shaders/make.sh` makes `src/shaders.h` from the
+small programs that run on the card; building BDE doesn't need that.
+
+`BDE_GPU=off` in the environment does without the card. `BDE_GPU=any` also takes
+drivers that only pretend to be one, which are much slower than BDE's own
+drawing, but good for tests.
+
+Without a graphics card, big things are drawn in bands, by a thread for each of the processor's cores (up
 to eight). They're started once, and sleep when there's nothing to do.
 `BDE_THREADS=2` in the environment sets another number; the picture is the same
 with any.
 
-Only what's different is drawn. When a window is painted again, its picture is
+Either way, only what's different is drawn. When a window is painted again, its picture is
 compared with the last one in tiles of 64 by 16 pixels, and only the tiles that
 changed go to the screen. With `check on`, a script for the tests has every
 picture compared with one that's drawn from scratch.
@@ -188,9 +210,9 @@ Icons are things you could pick up, lit from above. `data/icons/draw.py` draws
 them, and `data/icons/sheet.py` makes `data/icons.png` from that, with a picture
 of its own for each size. Building BDE needs neither of the two.
 
-The planet isn't a video. The processor draws it while it turns, and only what
-changed, and nothing at all where windows cover it. That still costs something:
-about 6% of one core on a screen of 1280x800, 16% on 1920x1080 and 43% on
+The planet isn't a video. It's drawn while it turns, and only what changed, and
+nothing at all where windows cover it. If the processor has to do that, it still
+costs something: about 6% of one core on a screen of 1280x800, 16% on 1920x1080 and 43% on
 3840x2160. Settings, Background, "Moving background" turns it off.
 
 ## How it's put together
@@ -200,6 +222,7 @@ about 6% of one core on a screen of 1280x800, 16% on 1920x1080 and 43% on
 | `src/desk.c` | windows, input, and putting the picture together |
 | `src/shell.c` | the bar, the menus, the calendar |
 | `src/gfx.c`, `src/font.c`, `src/png.c`, `src/jpeg.c` | drawing, text, pictures |
+| `src/gpu.c`, `src/shaders/` | the same with the graphics card |
 | `src/look.c`, `src/ui.c` | icons, pointers, buttons, switches, scrolling |
 | `src/wall.c`, `src/space.c` | the backgrounds, the planet that turns |
 | `src/settings.c` | what's chosen |
@@ -213,5 +236,9 @@ about 6% of one core on a screen of 1280x800, 16% on 1920x1080 and 43% on
 | `src/wayland.c` | a window on another desktop |
 | `src/script.c` | no screen: a script does the clicking, for tests |
 
-`make check` runs the tests. All code here has to be 0BSD, and is written from
-specifications, manual pages and system headers, not from other programs' code.
+`make check` runs the tests. With `BDE_GPU=any` in front they run with Vulkan,
+and `CARD=1 BDE_GPU=any sh tests/way.sh` has programs share pictures like from a
+graphics card.
+
+All code here has to be 0BSD, and is written from specifications, manual pages
+and system headers, not from other programs' code.

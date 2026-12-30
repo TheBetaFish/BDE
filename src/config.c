@@ -222,6 +222,12 @@ page_look(struct ui *u)
 	changed |= ui_choice(u, "Corners", shapes, 3, &settings.shape);
 	changed |= ui_switch(u, "Shadows", &settings.shadows);
 	changed |= ui_choice(u, "Animations", speeds, 4, &settings.motion);
+	/* It isn't there if there's no graphics card that can be used. */
+	if (!settings.gpu || card_name() != NULL)
+		changed |= ui_switch(u, settings.gpu || card_name() == NULL ?
+		    "Use the graphics card" :
+		    "Use the graphics card (off after a restart)",
+		    &settings.gpu);
 	return changed;
 }
 

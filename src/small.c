@@ -591,7 +591,7 @@ ask_save(const char *name, void (*done)(unsigned, const char *), unsigned id)
 /* ---- About ---- */
 
 struct about {
-	char lines[4][2][96];
+	char lines[5][2][96];
 	int n;
 };
 
@@ -681,6 +681,8 @@ about_open(void)
 	processor(buf, sizeof(buf));
 	if (buf[0] != '\0')
 		about_line(a, "Processor", buf);
+	if (card_name() != NULL)
+		about_line(a, "Graphics", card_name());
 	snprintf(buf, sizeof(buf), "%.1f GB", (double)sysconf(_SC_PHYS_PAGES) *
 	    sysconf(_SC_PAGESIZE) / 1e9);
 	about_line(a, "Memory", buf);
