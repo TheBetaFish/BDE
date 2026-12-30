@@ -5,6 +5,57 @@
 
 #include "look.h"
 
+/* The light on the upper half of something smooth, with a hard lower end */
+static void
+shine(struct surface *s, struct rect r, float radius, uint32_t top,
+    uint32_t bottom)
+{
+	round_fill(s, (struct rect){ r.x + 1, r.y + 1, r.w - 2, r.h * 46 /
+	    100 }, radius > 1 ? radius - 1 : 0, 0, top, bottom);
+}
+
+/* A screen: dark glass in a frame of steel */
+static struct rect
+screen(struct surface *s, struct rect r, float u, uint32_t top,
+    uint32_t bottom)
+{
+	int b = (int)roundf(1.3f * u);
+
+	round_fill(s, r, 2.6f * u, 2.6f * u, 0xfff4f6f8, 0xff7d8791);
+	round_line(s, r, 2.6f * u, 2.6f * u, 1, 0xff4a535c);
+	r = (struct rect){ r.x + b, r.y + b, r.w - 2 * b, r.h - 2 * b };
+	round_fill(s, r, 1.5f * u, 1.5f * u, top, bottom);
+	round_line(s, r, 1.5f * u, 1.5f * u, 1, 0xa0000000);
+	return r;
+}
+
+/* A sheet of paper with a corner turned down */
+static void
+sheet(struct surface *s, struct rect r, float u)
+{
+	float cut = 4.6f * u, x = r.x, y = r.y, w = r.w, h = r.h;
+	struct point2 all[] = { { x, y }, { x + w - cut, y }, { x + w, y +
+	    cut }, { x + w, y + h }, { x, y + h } };
+	struct point2 in[] = { { x + 1, y + 1 }, { x + w - cut - 0.4f, y + 1 },
+	    { x + w - 1, y + cut + 0.4f }, { x + w - 1, y + h - 1 }, { x + 1,
+	    y + h - 1 } };
+	struct point2 low[] = { { x + 1, y + h * 0.55f }, { x + w - 1, y + h *
+	    0.40f }, { x + w - 1, y + h - 1 }, { x + 1, y + h - 1 } };
+	struct point2 fold[] = { { x + w - cut, y }, { x + w, y + cut },
+	    { x + w - cut, y + cut } };
+	struct point2 under[] = { { x + w - cut - 0.6f * u, y + 1 }, { x + w -
+	    1, y + cut + 1.4f * u }, { x + w - cut - 0.6f * u, y + cut + 1.4f *
+	    u } };
+
+	polygon(s, all, 5, 0xff76808a);
+	polygon(s, in, 5, 0xffffffff);
+	polygon(s, low, 4, 0xffe6ebf0);
+	polygon(s, under, 3, 0x30203040);
+	polygon(s, fold, 3, 0xff8d98a4);
+	line(s, x + w - cut + 0.8f, y + 1.2f, x + w - 1.2f, y + cut - 0.8f,
+	    u, 0xffd3dbe3);
+}
+
 void
 icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
 {
@@ -19,31 +70,43 @@ icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
 	case ICON_NONE:
 		break;
 	case ICON_TERMINAL:
-		r = R(1, 2, 18, 16);
-		round_fill(s, r, 3 * u, 3 * u, 0xff3a434e, 0xff12161c);
-		round_line(s, r, 3 * u, 3 * u, 1, 0x90000000);
-		line(s, X(5), Y(7), X(8.4f), Y(10), w, 0xffe8edf2);
-		line(s, X(8.4f), Y(10), X(5), Y(13), w, 0xffe8edf2);
-		line(s, X(10.5f), Y(13.4f), X(15), Y(13.4f), w, 0xff63b9f7);
+		r = screen(s, R(1, 2, 18, 16), u, 0xff2c3a52, 0xff060a12);
+		shine(s, r, 1.5f * u, 0x70ffffff, 0x20ffffff);
+		line(s, X(5), Y(7.2f), X(8.2f), Y(10), w, 0xffffffff);
+		line(s, X(8.2f), Y(10), X(5), Y(12.8f), w, 0xffffffff);
+		line(s, X(10.4f), Y(13.2f), X(14.6f), Y(13.2f), w, 0xff6cc4ff);
 		break;
-	case ICON_FOLDER:
+	case ICON_FOLDER: {
+		int low;
+
 		/* A light rim, for when it's on something blue itself. */
 		r = R(1.5f, 4, 17, 13);
 		round_fill(s, (struct rect){ r.x - 1, r.y - 1, r.w + 2, r.h +
 		    2 }, 2.4f * u, 2.4f * u, 0xb0ffffff, 0xb0ffffff);
-		r = R(1.5f, 3, 8, 6);
-		round_fill(s, r, 1.8f * u, 1, 0xff3f86d8, 0xff3f86d8);
-		r = R(1.5f, 5, 17, 12);
-		round_fill(s, r, 1.8f * u, 1.8f * u, 0xff7ec3f8, 0xff2a6cc8);
-		round_line(s, r, 1.8f * u, 1.8f * u, 1, 0x60103060);
+		r = R(1.5f, 2.6f, 8, 8);
+		round_fill(s, r, 1.8f * u, 1, 0xff5a9fe6, 0xff1c4f9c);
+		r = R(1.5f, 4, 17, 8);
+		round_fill(s, r, 1.6f * u, 1, 0xff3a7dce, 0xff1c4f9c);
+		/* There's something in it. */
+		r = R(3, 5.1f, 14, 4);
+		round_fill(s, r, 0.6f * u, 0, 0xffe8f1fa, 0xffb9cde2);
+		/* The front, as glossy as the planet */
+		r = R(1.5f, 6.1f, 17, 11);
+		round_fill(s, r, 1.4f * u, 1.8f * u, 0xff63b0f4, 0xff1a55b4);
+		low = r.h * 46 / 100;
+		round_fill(s, (struct rect){ r.x + 1, r.y + low, r.w - 2, r.h -
+		    low - 1 }, 0, 1.6f * u, 0xff2466c8, 0xff3d93ea);
+		shine(s, r, 1.4f * u, 0xa8ffffff, 0x30ffffff);
+		round_line(s, r, 1.4f * u, 1.8f * u, 1, 0xff123f86);
+		fill(s, (struct rect){ r.x + 1 + (int)u, r.y + 1, r.w - 2 -
+		    2 * (int)u, 1 }, 0xb0ffffff);
 		break;
+	}
 	case ICON_FILE:
 	case ICON_PICTURE:
-		r = R(3.5f, 1.5f, 13, 17);
-		round_fill(s, r, 1.6f * u, 1.6f * u, 0xffffffff, 0xffe4e8ec);
-		round_line(s, r, 1.6f * u, 1.6f * u, 1, 0xff8b949d);
+		sheet(s, R(3.5f, 1.5f, 13, 17), u);
 		if (icon == ICON_FILE) {
-			line(s, X(6.5f), Y(6.5f), X(13.5f), Y(6.5f), u,
+			line(s, X(6.5f), Y(6.5f), X(10), Y(6.5f), u,
 			    0xff9aa3ac);
 			line(s, X(6.5f), Y(10), X(13.5f), Y(10), u,
 			    0xff9aa3ac);
@@ -55,7 +118,9 @@ icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
 			    { X(13), Y(11) }, { X(15), Y(15.5f) } };
 
 			polygon(s, hill, 5, 0xff2a6cc8);
-			glass_ball(s, X(12.6f), Y(6.4f), 1.9f * u, 0xffe09a20,
+			line(s, X(8.8f), Y(9.6f), X(5.8f), Y(14.4f), u,
+			    0x80a8d8ff);
+			glass_ball(s, X(7.6f), Y(6), 2 * u, 0xffe09a20,
 			    0xffffd060);
 		}
 		break;
@@ -108,22 +173,22 @@ icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
 			p[i] = (struct point2){ X(10 + d * cosf(a)),
 			    Y(10 + d * sinf(a)) };
 		}
-		polygon(s, p, 32, 0xff6a7580);
-		glass_ball(s, X(10), Y(10), 6.2f * u, 0xff56606a, 0xffb4bec7);
+		polygon(s, p, 32, theme.dark ? 0xff98a4af : 0xff56616c);
+		glass_ball(s, X(10), Y(10), 7 * u, 0xff6a7580, 0xffdde4ea);
 		glass_ball(s, X(10), Y(10), 2.9f * u, 0xff1b3f9a, 0xff58b4f6);
 		break;
 	}
 	case ICON_EDITOR:
-		r = R(2.5f, 1.5f, 13, 17);
-		round_fill(s, r, 1.6f * u, 1.6f * u, 0xffffffff, 0xffe4e8ec);
-		round_line(s, r, 1.6f * u, 1.6f * u, 1, 0xff8b949d);
-		line(s, X(5.5f), Y(6), X(12.5f), Y(6), u, 0xff9aa3ac);
+		sheet(s, R(2.5f, 1.5f, 13, 17), u);
+		line(s, X(5.5f), Y(6), X(9), Y(6), u, 0xff9aa3ac);
 		line(s, X(5.5f), Y(9), X(11), Y(9), u, 0xff9aa3ac);
 		line(s, X(5.5f), Y(12), X(8), Y(12), u, 0xff9aa3ac);
 		line(s, X(17.6f), Y(5.6f), X(10.4f), Y(14.2f), 3.4f * u,
 		    0xffb86a10);
 		line(s, X(17.6f), Y(5.6f), X(10.4f), Y(14.2f), 2 * u,
 		    0xfff7b83c);
+		line(s, X(17), Y(5.2f), X(10.4f), Y(13.1f), 0.8f * u,
+		    0xc0ffffff);
 		line(s, X(10.2f), Y(14.4f), X(9.4f), Y(15.6f), 1.4f * u,
 		    0xff3a3026);
 		break;
@@ -131,20 +196,23 @@ icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
 		int i;
 
 		r = R(3, 1.5f, 14, 17);
-		round_fill(s, r, 2.4f * u, 2.4f * u, 0xff5d6872, 0xff2c343c);
-		round_line(s, r, 2.4f * u, 2.4f * u, 1, 0x90000000);
-		r = R(5, 3.6f, 10, 4);
-		round_fill(s, r, u, u, 0xffc6ecd2, 0xff9ad4ae);
+		round_fill(s, r, 2.4f * u, 2.4f * u, 0xfff2f5f7, 0xff87919b);
+		round_line(s, r, 2.4f * u, 2.4f * u, 1, 0xff4a535c);
+		r = R(4.8f, 3.4f, 10.4f, 4.4f);
+		round_fill(s, r, u, u, 0xff16284a, 0xff24539c);
+		shine(s, r, u, 0x60ffffff, 0x28ffffff);
+		round_line(s, r, u, u, 1, 0xff0c1830);
 		for (i = 0; i < 9; i++)
 			line(s, X(6.3f + i % 3 * 3.7f), Y(10.2f + i / 3 * 2.8f),
 			    X(6.5f + i % 3 * 3.7f), Y(10.2f + i / 3 * 2.8f),
-			    2 * u, i % 3 == 2 ? 0xfff0932c : 0xffe4e9ee);
+			    2.2f * u, i % 3 == 2 ? 0xff2a6cc8 :
+			    0xff4a535c);
 		break;
 	}
 	case ICON_MONITOR:
 		r = R(1.2f, 2.5f, 17.6f, 15);
-		round_fill(s, r, 2.6f * u, 2.6f * u, 0xff1f3d2c, 0xff0c1a13);
-		round_line(s, r, 2.6f * u, 2.6f * u, 1, 0x90000000);
+		r = screen(s, r, u, 0xff1f4632, 0xff06120c);
+		shine(s, r, 1.5f * u, 0x60ffffff, 0x18ffffff);
 		{
 			static const float at[7][2] = { { 3.4f, 11.5f },
 			    { 6.2f, 11.5f }, { 7.8f, 6.2f }, { 10.2f, 14.6f },
@@ -216,15 +284,23 @@ icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
 		break;
 	case ICON_TRASH:
 		r = R(4.5f, 6, 11, 12);
-		round_fill(s, r, u, 2.4f * u, 0xffaab4bd, 0xff6d7882);
-		line(s, X(3), Y(4.8f), X(17), Y(4.8f), 1.8f * u, 0xff7d8892);
-		line(s, X(8), Y(2.8f), X(12), Y(2.8f), 1.8f * u, 0xff7d8892);
+		round_fill(s, r, u, 2.4f * u, 0xffd5dce2, 0xff6d7882);
+		/* It's round: the light is on one side of it. */
+		fill(s, R(5.6f, 7, 1.4f, 9), 0x90ffffff);
+		fill(s, R(13.4f, 7, 2, 9), 0x30000000);
+		round_line(s, r, u, 2.4f * u, 1, 0xff56606a);
+		line(s, X(8), Y(2.8f), X(12), Y(2.8f), 1.8f * u, 0xff66717b);
+		line(s, X(3.2f), Y(4.9f), X(16.8f), Y(4.9f), 2.2f * u,
+		    0xff56606a);
+		line(s, X(3.6f), Y(4.5f), X(16.4f), Y(4.5f), u, 0xffe2e8ed);
 		line(s, X(8), Y(9), X(8), Y(15), u, 0xff4c5660);
 		line(s, X(12), Y(9), X(12), Y(15), u, 0xff4c5660);
 		break;
 	case ICON_CAMERA:
 		r = R(1.5f, 5, 17, 12);
-		round_fill(s, r, 2.6f * u, 2.6f * u, 0xff66717c, 0xff343d46);
+		round_fill(s, r, 2.6f * u, 2.6f * u, 0xffa3aeb8, 0xff343d46);
+		shine(s, r, 2.6f * u, 0x60ffffff, 0x18ffffff);
+		round_line(s, r, 2.6f * u, 2.6f * u, 1, 0xff2a323a);
 		r = R(6.5f, 3, 7, 4);
 		round_fill(s, r, 1.4f * u, 0, 0xff66717c, 0xff5c6771);
 		glass_ball(s, X(10), Y(11), 4.4f * u, 0xff1b3f9a, 0xff8fd0ff);

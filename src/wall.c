@@ -73,6 +73,109 @@ star(int x, int y)
 	    60 + 170 * noise(x * 17u + y) : 0;
 }
 
+/* How bright polished steel is that's turned to this side: dark and light parts
+ * of what's around it, with hard changes from one to the other. */
+static float
+chrome(float turn)
+{
+	static const float at[][2] = { { -3.15f, 150 }, { -2.80f, 172 },
+	    { -2.52f, 232 }, { -2.40f, 254 }, { -2.30f, 206 }, { -2.06f, 146 },
+	    { -1.80f, 104 }, { -1.52f, 158 }, { -1.36f, 206 }, { -1.20f, 243 },
+	    { -1.10f, 255 }, { -1.01f, 226 }, { -0.84f, 160 }, { -0.62f, 106 },
+	    { -0.36f, 150 }, { -0.10f, 214 }, { 0.10f, 170 }, { 0.40f, 132 },
+	    { 0.62f, 178 }, { 0.80f, 248 }, { 0.90f, 252 }, { 1.02f, 190 },
+	    { 1.30f, 116 }, { 1.70f, 170 }, { 2.20f, 222 }, { 2.70f, 160 },
+	    { 3.15f, 150 } };
+	size_t i;
+
+	for (i = 1; i < sizeof(at) / sizeof(at[0]) - 1; i++)
+		if (turn < at[i][0])
+			break;
+	return at[i - 1][1] + (at[i][1] - at[i - 1][1]) * smooth((turn -
+	    at[i - 1][0]) / (at[i][0] - at[i - 1][0]));
+}
+
+/* How the ring is tilted, and where it begins and ends */
+#define RING_COS	0.93590f
+#define RING_SIN	-0.35227f
+#define RING_INNER	0.86f
+#define RING_OUTER	1.12f
+
+/* The logo's ring: a flat, thick disc of turned steel with a hole. x and y are
+ * from its middle. */
+static struct color
+ring(struct color under, float x, float y, float unit, bool sunrise)
+{
+	const float ct = RING_COS, st = RING_SIN;
+	const float inner = RING_INNER, outer = RING_OUTER;
+	float a = unit * 1.18f, b = unit * 0.40f, k = unit / 800;
+	float u = (x * ct + y * st) / a, v = (y * ct - x * st) / b;
+	float e = sqrtf(u * u + v * v), slope, in, out, tone, thick = 9 * k;
+	struct color c;
+
+	if (e < inner - 0.1f || e > outer + 0.1f)
+		return under;
+	/* From here to its edges in pixels, so that they're sharp everywhere */
+	slope = sqrtf(u * u / (a * a) + v * v / (b * b)) / e;
+	in = (e - inner) / slope;
+	out = (outer - e) / slope;
+	tone = chrome(atan2f(v, u));
+	if (in > -0.5f && out > -0.5f) {
+		float t = (e - inner) / (outer - inner), wide = in + out;
+		float fine = clamp(wide / 70), n = t * 26, line = fabsf(n -
+		    roundf(n)) * wide / 26;
+		float lip = 3.2f * k + 0.6f;
+
+		/* Turned on a lathe: rings in the metal, and a few grooves */
+		tone *= 0.88f + 0.12f * t + fine * (0.10f * (slow_noise(t * 58,
+		    3) - 0.5f) + 0.12f * (slow_noise(t * 17, 9) - 0.5f));
+		if ((int)roundf(n) % 4 == 2)
+			tone *= 1 - 0.24f * fine * clamp(1.3f - line / (0.6f +
+			    0.4f * k));
+		/* Both edges are cut at an angle, and catch the light. */
+		if (out < lip + 1)
+			tone = out < lip ? 150 + tone * 0.5f : tone * 0.45f;
+		else if (in < lip + 1)
+			tone = in < lip ? 120 + tone * 0.55f : tone * 0.5f;
+		tone = tone > 255 ? 255 : tone;
+		c = (struct color){ tone * 0.94f + 2, tone * 0.97f + 5, tone +
+		    14 };
+		if (sunrise)
+			c = (struct color){ tone * 1.04f + 12, tone * 0.90f +
+			    2, tone * 0.82f + 4 };
+		return blend(under, c, clamp(in + 0.5f) * clamp(out + 0.5f));
+	}
+	/* How thick it is can be seen under the edge that's above here. */
+	y -= thick;
+	u = (x * ct + y * st) / a;
+	v = (y * ct - x * st) / b;
+	e = sqrtf(u * u + v * v);
+	if (in <= -0.5f ? e < inner : e > outer)
+		return under;
+	slope = sqrtf(u * u / (a * a) + v * v / (b * b)) / e;
+	tone = tone * 0.42f + 18;
+	c = (struct color){ tone * 0.80f, tone * 0.92f + 4, tone + 20 };
+	if (sunrise)
+		c = (struct color){ tone * 1.05f + 18, tone * 0.80f, tone *
+		    0.74f };
+	return blend(under, c, clamp((in <= -0.5f ? e - inner : outer - e) /
+	    slope + 0.5f));
+}
+
+/* The shadow that it throws on the planet under it */
+static float
+ring_shade(float x, float y, float unit)
+{
+	float u, v, e;
+
+	y -= unit * 0.05f;
+	u = (x * RING_COS + y * RING_SIN) / (unit * 1.18f);
+	v = (y * RING_COS - x * RING_SIN) / (unit * 0.40f);
+	e = sqrtf(u * u + v * v);
+	return smooth((e - RING_INNER + 0.07f) / 0.14f) *
+	    smooth((RING_OUTER + 0.07f - e) / 0.14f);
+}
+
 /* The logo's planet, seen from close by: its edge with the air glowing over
  * it, and the steel ring crossing the sky. */
 static struct color
@@ -82,9 +185,11 @@ planet(int x, int y, int w, int h, bool sunrise)
 	float radius = unit * 2.6f, cx = w * 0.36f, cy = h * 0.70f + radius;
 	float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
 	float d = (sqrtf(dx * dx + dy * dy) - radius) / unit;
-	float ct = 0.93590f, st = -0.35227f;	/* the ring's tilt */
 	float edge = clamp(0.5f - d * unit), out = d > 0 ? d : 0;
-	float sky = expf(-out * 3.2f), air = expf(-out * 26), u, v, e;
+	float sky = expf(-out * 3.2f), air = expf(-out * 26);
+	/* The ring's nearer half goes over the planet, as in the logo. */
+	float rx = x + 0.5f - w * 0.52f, ry = y + 0.5f - h * 0.62f;
+	bool front = ry * RING_COS > rx * RING_SIN;
 	struct color c = { 8 + 22 * sky + 70 * air, 12 + 48 * sky + 118 * air,
 	    28 + 104 * sky + 110 * air };
 
@@ -107,25 +212,8 @@ planet(int x, int y, int w, int h, bool sunrise)
 		c.g += s;
 		c.b += s;
 	}
-	/* The ring: a band of steel between two ellipses. */
-	u = ((x - w * 0.52f) * ct + (y - h * 0.62f) * st) / (unit * 1.18f);
-	v = (-(x - w * 0.52f) * st + (y - h * 0.62f) * ct) / (unit * 0.40f);
-	e = sqrtf(u * u + v * v);
-	if (v < 0.22f && e > 0.86f && e < 1.12f) {
-		float soft = clamp((e - 0.86f) * unit * 0.4f) *
-		    clamp((1.12f - e) * unit * 0.4f);
-		float t = (e - 0.86f) / 0.26f;
-		float shine = powf(clamp(1 - fabsf(u + 0.42f) * 1.5f), 2) +
-		    0.7f * powf(clamp(1 - fabsf(u - 0.72f) * 2.2f), 2);
-		float tone = 66 + 34 * t + 9 * sinf(t * 75) + 118 * shine;
-		struct color steel = { tone, tone * 1.03f + 3, tone * 1.08f +
-		    10 };
-
-		if (sunrise)
-			steel = (struct color){ tone * 1.12f + 8, tone * 0.98f,
-			    tone * 0.90f };
-		c = blend(c, steel, soft * clamp((0.22f - v) * 5) * 0.92f);
-	}
+	if (!front)
+		c = ring(c, rx, ry, unit, sunrise);
 	if (edge > 0) {
 		float in = -d, rim = expf(-in * 34), deep = clamp(in * 3.4f);
 		float side = clamp(1.12f - fabsf(x - w * (sunrise ? 0.62f :
@@ -141,9 +229,17 @@ planet(int x, int y, int w, int h, bool sunrise)
 		p.r *= side;
 		p.g *= side;
 		p.b *= 0.25f + 0.75f * side;
+		if (front) {
+			float shade = ring_shade(rx, ry, unit) * clamp(in *
+			    12);
+
+			p.r *= 1 - 0.55f * shade;
+			p.g *= 1 - 0.50f * shade;
+			p.b *= 1 - 0.38f * shade;
+		}
 		c = blend(c, p, edge);
 	}
-	return c;
+	return front ? ring(c, rx, ry, unit, sunrise) : c;
 }
 
 static struct color
