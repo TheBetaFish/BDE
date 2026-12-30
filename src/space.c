@@ -753,7 +753,8 @@ rock_row(const struct moment *m, const struct seen *o, int y, int from, int to)
 
 	for (x = from; x < to; x++) {
 		float dx = (x + 0.5f - o->x) / o->r, dd = dx * dx + dy * dy;
-		float p[3], d[3] = { 0, 0, 1 }, h = o->moon ? 0.96f : 0.85f, cover, sun, glow;
+		float p[3], d[3] = { 0, 0, 1 }, cover, sun, glow;
+		float h = o->moon ? 0.96f : 0.85f;
 		float n[3], g, blue;
 		struct bump b;
 		struct color c;
@@ -827,8 +828,9 @@ fall_look(const struct space *s, int64_t ms)
 	/* The first one takes a while, and not every one comes. */
 	if (t >= 1 || ms < FALL_EACH || noise(k) < 0.25f)
 		return f;
-	x = s->w * (0.30f + 0.65f * noise(k + 1));
-	y = s->h * (0.04f + 0.30f * noise(k + 3));
+	/* It begins in the open sky inside of the ring. */
+	x = s->at.rx + unit * (0.20f + 0.42f * noise(k + 1));
+	y = s->at.ry - unit * (0.26f + 0.14f * noise(k + 3));
 	len = unit * 0.42f * t;
 	tail = unit * 0.13f * smooth(t * 4);
 	f.x0 = x - cosf(a) * len;
@@ -849,19 +851,27 @@ fall_row(const struct moment *m, int y, int from, int to)
 {
 	const struct fall *f = &m->fall;
 	uint32_t *row = m->to->px + (size_t)y * m->to->stride;
-	float dx = f->x1 - f->x0, dy = f->y1 - f->y0, all = dx * dx + dy * dy;
+	const struct color none = { 0, 0, 0 }, all = { 255, 255, 255 };
+	float dx = f->x1 - f->x0, dy = f->y1 - f->y0, dd = dx * dx + dy * dy;
 	int x;
 
-	for (x = from; x < to && all > 1; x++) {
+	for (x = from; x < to && dd > 1; x++) {
 		float px = x + 0.5f - f->x0, py = y + 0.5f - f->y0;
-		float t = clamp((px * dx + py * dy) / all), off, wide;
+		float t = clamp((px * dx + py * dy) / dd), off, wide;
 
 		px -= t * dx;
 		py -= t * dy;
 		off = sqrtf(px * px + py * py);
 		wide = 1.5f - 1.1f * t;
-		blend_pixel(&row[x], 0xffe8f4ff, (unsigned)(255 * f->light *
-		    clamp(wide - off + 0.5f) * (1 - t) * (1 - t)));
+		off = f->light * clamp(wide - off + 0.5f) * (1 - t) * (1 - t);
+		if (off <= 0)
+			continue;
+		/* It's farther away than the ring. */
+		px = x + 0.5f - m->s->at.rx;
+		py = y + 0.5f - m->s->at.ry;
+		off *= clamp((ring(all, px, py, m->s->at.unit, false).g -
+		    ring(none, px, py, m->s->at.unit, false).g) / 255);
+		blend_pixel(&row[x], 0xffe8f4ff, (unsigned)(255 * off));
 	}
 }
 
