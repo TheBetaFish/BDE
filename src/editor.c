@@ -14,7 +14,7 @@
 
 #include "look.h"
 
-enum { HEAD = 40, FOOT = 26, PAD = 10, SIZE = 15, TAB = 8, MOST = 32 << 20 };
+enum { HEAD = 34, FOOT = 20, PAD = 8, SIZE = 15, TAB = 8, MOST = 32 << 20 };
 
 struct change {			/* what was put in place of what */
 	int at, nold, nnew;
@@ -629,20 +629,20 @@ menu(struct window *w)
 static struct rect
 text_rect(struct window *w)
 {
-	return (struct rect){ 0, HEAD, w->w, w->h - HEAD - FOOT };
+	return (struct rect){ 1, HEAD + 1, w->w - 2, w->h - HEAD - FOOT - 2 };
 }
 
 static struct rect
 editor_track(struct window *w)
 {
-	return (struct rect){ w->w - 12, HEAD + 2, 10, w->h - HEAD - FOOT -
+	return (struct rect){ w->w - 11, HEAD + 2, 10, w->h - HEAD - FOOT -
 	    4 };
 }
 
 static struct rect
 find_rect(struct window *w)
 {
-	return (struct rect){ w->w - 246, 6, 236, 28 };
+	return (struct rect){ w->w - 221, 2, 220, 26 };
 }
 
 static void
@@ -655,15 +655,16 @@ head_do(struct window *w, struct surface *s, const struct mouse *m)
 	    { "Undo", E_UNDO, 58 }, { "Redo", E_REDO, 58 },
 	    { "Find", E_FIND, 54 } };
 	struct editor *e = w->data;
-	int x = 8, i, cmd = -1;
+	int x = 1, i, cmd = -1;
 
 	e->ui.w = w;
 	ui_begin(&e->ui, s, m, 0, 0, w->w);
 	for (i = 0; i < 6; i++) {
-		if (ui_button(&e->ui, (struct rect){ x, 6, buttons[i].w, 27 },
-		    buttons[i].name, i == 1 && e->done != e->saved))
+		if (ui_button(&e->ui, (struct rect){ x, 2, buttons[i].w, 26 },
+		    buttons[i].name, i == 1 && e->done != e->saved ?
+		    BUTTON_MAIN : BUTTON_PLAIN))
 			cmd = buttons[i].cmd;
-		x += buttons[i].w + 6;
+		x += buttons[i].w + 4;
 	}
 	ui_end(&e->ui);
 	if (cmd >= 0)
@@ -717,29 +718,27 @@ editor_paint(struct window *w, struct surface *s)
 	s->clip = all;
 	scroll_draw(s, &e->scroll, editor_track(w));
 
-	steel(s, (struct rect){ 0, 0, s->w, HEAD }, theme.dark ? 0xff39424c :
-	    0xffe8ebee, theme.dark ? 0xff2b323a : 0xffd0d5da, 3);
-	fill(s, (struct rect){ 0, HEAD - 1, s->w, 1 }, theme.line);
+	plate_draw(s, (struct rect){ 0, 0, s->w, HEAD });
+	plate_draw(s, (struct rect){ 0, s->h - FOOT, s->w, FOOT });
+	well_draw(s, (struct rect){ 0, HEAD, s->w, s->h - HEAD - FOOT });
 	head_do(w, s, NULL);
 	if (e->finding)
 		field_draw(s, find_rect(w), &e->find, "Find", true);
-	gradient(s, (struct rect){ 0, s->h - FOOT, s->w, FOOT },
-	    theme.panel_top, theme.panel_bottom);
-	fill(s, (struct rect){ 0, s->h - FOOT, s->w, 1 }, theme.line);
 	{
 		int lines = 1, i;
 
 		for (i = 0; i < e->cursor; i++)
 			lines += e->text[i] == '\n';
 		snprintf(buf, sizeof(buf), "Line %d", lines);
-		text(s, 12, s->h - 8, buf, 13, 0, theme.soft);
+		steel_text(s, 4, s->h - 4, buf, 13, 0, theme.soft);
 	}
 	if (a != b)
 		snprintf(buf, sizeof(buf), "%d selected", b - a);
 	else
 		snprintf(buf, sizeof(buf), "%d letters", e->len);
-	text(s, 110, s->h - 8, buf, 13, 0, theme.soft);
-	text_fit(s, 240, s->h - 8, s->w - 260, short_path(e->path), 13, 0, theme.soft);
+	steel_text(s, 90, s->h - 4, buf, 13, 0, theme.soft);
+	text_fit(s, 210, s->h - 4, s->w - 220, short_path(e->path), 13, 0,
+	    theme.soft);
 }
 
 static void
@@ -1043,7 +1042,7 @@ editor_open(const char *path)
 		}
 		snprintf(e->path, sizeof(e->path), "%s", path);
 	}
-	w = window_new(&editor_app, e, "Text", 720, 480);
+	w = window_new(&editor_app, e, "Text", 620, 420);
 	if (w == NULL) {
 		free(e->text);
 		free(e);

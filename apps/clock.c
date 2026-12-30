@@ -24,7 +24,7 @@ static void
 draw(struct bde_image *s, const struct bde_look *look)
 {
 	int low = date ? 34 : 0, i;
-	float r = (s->w < s->h - low ? s->w : s->h - low) / 2.0f - 12;
+	float r = (s->w < s->h - low ? s->w : s->h - low) / 2.0f - 5;
 	float cx = s->w / 2.0f, cy = (s->h - low) / 2.0f, sec;
 	struct timespec now;
 	struct tm tm;
@@ -33,11 +33,16 @@ draw(struct bde_image *s, const struct bde_look *look)
 	clock_gettime(CLOCK_REALTIME, &now);
 	localtime_r(&now.tv_sec, &tm);
 	sec = tm.tm_sec + (smooth ? now.tv_nsec / 1e9f : 0);
-	bde_shade(s, 0, 0, s->w, s->h, look->panel_top, look->panel_bottom);
+	bde_plate(s, look, 0, 0, s->w, s->h);
 	if (r < 20)
 		return;
 	bde_round(s, (int)(cx - r), (int)(cy - r), (int)(2 * r), (int)(2 * r),
 	    r, look->paper, look->paper_other);
+	/* It's set into the steel: dark at the top, and light below. */
+	bde_outline(s, (int)(cx - r), (int)(cy - r) + 1, (int)(2 * r), (int)(2 *
+	    r), r, 3, look->dark ? 0x26ffffff : 0xa0ffffff);
+	bde_outline(s, (int)(cx - r), (int)(cy - r), (int)(2 * r), (int)(2 *
+	    r), r, 4, 0x28000000);
 	bde_outline(s, (int)(cx - r), (int)(cy - r), (int)(2 * r), (int)(2 *
 	    r), r, 2, look->button_edge);
 	for (i = 0; i < 60; i++)
@@ -55,8 +60,9 @@ draw(struct bde_image *s, const struct bde_look *look)
 	}
 	if (date) {
 		strftime(str, sizeof(str), "%A, %d %B", &tm);
-		bde_text(s, (s->w - bde_text_width(str, 15, 0)) / 2, s->h - 16,
-		    str, 15, 0, look->ink);
+		bde_glass(s, look, 1, s->h - 30, s->w - 2, 28);
+		bde_text(s, (s->w - bde_text_width(str, 14, BDE_BOLD)) / 2,
+		    s->h - 11, str, 14, BDE_BOLD, bde_glass_ink(look));
 	}
 }
 
@@ -81,7 +87,7 @@ main(void)
 		perror("bde-clock: there is no desktop");
 		return 1;
 	}
-	w = bde_open(b, "Clock", 300, 330, 0);
+	w = bde_open(b, "Clock", 220, 252, 0);
 	if (w == NULL)
 		return 1;
 	bde_least(w, 140, 160);

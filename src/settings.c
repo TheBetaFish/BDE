@@ -191,39 +191,45 @@ void
 theme_update(void)
 {
 	static const struct theme light = {
-		.paper = 0xfffbfcfd, .paper_other = 0xfff2f5f7,
-		.ink = 0xff23272b, .soft = 0xff6a737c, .line = 0xffc6ccd2,
+		.paper = 0xfffdfdfe, .paper_other = 0xffeef2f6,
+		.ink = 0xff1b2025, .soft = 0xff56606b, .line = 0xffd0d6db,
 		.field = 0xffffffff,
-		.panel_top = 0xfffafbfc, .panel_bottom = 0xffe6eaed,
-		.button_top = 0xfffbfcfc, .button_bottom = 0xffcdd2d7,
-		.button_over = 0xffe2e7ea, .button_edge = 0xff7f868e,
-		.title_top = 0xfff3f5f7, .title_bottom = 0xffb3bac2,
-		.title_ink = 0xff23272b, .shine = 0xb0ffffff,
-		.dim_top = 0xffeceeef, .dim_bottom = 0xffd9dcdf,
-		.dim_ink = 0xff7d848b,
-		.frame = 0xff525a63, .frame_dim = 0xff9aa1a8,
-		.bar_top = 0xffe9edf0, .bar_bottom = 0xff969ea7,
+		.steel = 0xffc9ced4, .rim = 0xff6b747e, .lip = 0xa0ffffff,
+		.groove = 0xff9da5ad, .trough = 0xffb3bac1,
+		.button_top = 0xfffdfdfe, .button_bottom = 0xffc6ccd2,
+		.button_over = 0xffdbe2e8, .button_edge = 0xff5d6771,
+		.title_top = 0xfff2f4f6, .title_ink = 0xff1b2025,
+		.dim_top = 0xffd9dde1, .dim_ink = 0xff69727c,
+		.shine = 0xe0ffffff,
+		.frame = 0xff3a424a, .frame_dim = 0xff6f7881,
+		.bar_top = 0xffeef1f3, .bar_bottom = 0xff9ea6ae,
 	}, dark = {
 		.dark = true,
-		.paper = 0xff1c2128, .paper_other = 0xff22282f,
-		.ink = 0xffe4e9ee, .soft = 0xff97a1ac, .line = 0xff3a434d,
-		.field = 0xff15191f,
-		.panel_top = 0xff2b323a, .panel_bottom = 0xff222830,
-		.button_top = 0xff4a545f, .button_bottom = 0xff343c46,
-		.button_over = 0xff465059, .button_edge = 0xff12161b,
-		.title_top = 0xff56606b, .title_bottom = 0xff323a43,
-		.title_ink = 0xfff0f3f6, .shine = 0x30ffffff,
-		.dim_top = 0xff333a43, .dim_bottom = 0xff2a3038,
-		.dim_ink = 0xff858f9a,
-		.frame = 0xff0b0e12, .frame_dim = 0xff14181d,
-		.bar_top = 0xff4c5661, .bar_bottom = 0xff242a32,
+		.paper = 0xff171b20, .paper_other = 0xff1f252b,
+		.ink = 0xffe8edf2, .soft = 0xffa2acb7, .line = 0xff303840,
+		.field = 0xff101317,
+		.steel = 0xff3a424b, .rim = 0xff0a0d10, .lip = 0x26ffffff,
+		.groove = 0xff22282e, .trough = 0xff20262c,
+		.button_top = 0xff66717d, .button_bottom = 0xff414a54,
+		.button_over = 0xff535e69, .button_edge = 0xff0d1013,
+		.title_top = 0xff626d79, .title_ink = 0xfff2f5f8,
+		.dim_top = 0xff424b54, .dim_ink = 0xff8f99a4,
+		.shine = 0x40ffffff,
+		.frame = 0xff060809, .frame_dim = 0xff0d1013,
+		.bar_top = 0xff586370, .bar_bottom = 0xff272d34,
 	};
 	uint32_t c = accents[settings.accent];
 
 	theme = settings.dark ? dark : light;
 	theme.accent = c;
+	theme.mark = theme.dark ? mix(c, 0xffffffff, 58, 100) : c;
 	theme.accent_top = mix(c, 0xffffffff, 16, 100);
 	theme.accent_bottom = mix(c, 0xff000000, 22, 100);
 	theme.accent_edge = mix(c, 0xff000000, 48, 100);
+	/* The logo's glass, in the color the user picked */
+	theme.pane_top = mix(c, 0xff040814, 80, 100);
+	theme.pane_bottom = mix(c, 0xff081022, 46, 100);
+	theme.pane_ink = mix(c, 0xffffffff, 88, 100);
+	theme.pane_soft = mix(c, 0xffffffff, 52, 100);
 	theme.hover = mix(theme.paper, c, theme.dark ? 24 : 13, 100);
 }

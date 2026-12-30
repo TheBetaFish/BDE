@@ -143,30 +143,30 @@ view(struct bde_ui *u)
 {
 	const struct bde_look *look = bde_look(b);
 	int wide = bde_width(w), high = bde_height(w), left = 0, done = 0, i;
-	int did, foot = high - 42;
+	int did, foot = high - 30;
 	char count[64];
 
-	did = bde_ui_field(u, 12, 12, wide - 104, what, sizeof(what),
+	did = bde_ui_field(u, 1, 1, wide - 75, what, sizeof(what),
 	    "What is there to do?");
-	if ((bde_ui_main(u, wide - 82, 12, 70, "Add") || (did &
+	if ((bde_ui_main(u, wide - 70, 1, 69, "Add") || (did &
 	    BDE_UI_ENTER)) && what[strspn(what, " ")] != '\0') {
 		add(what, false);
 		what[0] = '\0';
 		save();
 	}
-	did = bde_ui_list(u, 12, 54, wide - 24, foot - 66, rows, n,
+	did = bde_ui_list(u, 0, 35, wide, foot - 41, rows, n,
 	    &selected);
 	if ((did & (BDE_UI_MARKED | BDE_UI_ENTER)) && selected >= 0) {
 		rows[selected].box = 3 - rows[selected].box;
 		save();
 	}
-	if (bde_ui_button(u, 12, foot, 70, "Delete") && selected >= 0) {
+	if (bde_ui_button(u, 1, foot, 70, "Delete") && selected >= 0) {
 		drop(selected);
 		save();
 	}
 	for (i = 0; i < n; i++)
 		*(rows[i].box == 2 ? &done : &left) += 1;
-	if (bde_ui_button(u, 90, foot, 104, "Clear Done") && done > 0) {
+	if (bde_ui_button(u, 75, foot, 96, "Clear Done") && done > 0) {
 		for (i = n - 1; i >= 0; i--)
 			if (rows[i].box == 2)
 				drop(i);
@@ -174,7 +174,7 @@ view(struct bde_ui *u)
 	}
 	snprintf(count, sizeof(count), left == 0 && done > 0 ? "All done!" :
 	    "%d to do", left);
-	bde_ui_label(u, 206, foot + 20, wide - 218, said[0] != '\0' ? said :
+	bde_ui_label(u, 182, foot + 19, wide - 186, said[0] != '\0' ? said :
 	    count, 14, 0, said[0] != '\0' ? 0xffd04030 : look->soft);
 }
 
@@ -197,11 +197,11 @@ main(int argc, char **argv)
 		perror("bde-tasks: there is no desktop");
 		return 1;
 	}
-	w = bde_open(b, "Tasks", 400, 440, 0);
+	w = bde_open(b, "Tasks", 330, 340, 0);
 	u = w != NULL ? bde_ui_new(w) : NULL;
 	if (u == NULL)
 		return 1;
-	bde_least(w, 340, 240);
+	bde_least(w, 270, 180);
 	if (argc > 1)
 		snprintf(path, sizeof(path), "%s", argv[1]);
 	else

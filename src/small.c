@@ -162,6 +162,7 @@ picture_paint(struct window *w, struct surface *s)
 			    to.x, to.y);
 	} else
 		blit_stretched(s, p->full, to, 255);
+	well_draw(s, (struct rect){ 0, 0, s->w, s->h });
 }
 
 static bool
@@ -405,14 +406,14 @@ static struct rect
 ask_button(struct window *w, int i)
 {
 	if (i == 2)
-		return (struct rect){ 16, w->h - 46, 112, 30 };
-	return (struct rect){ w->w - (i + 1) * 122 - 6, w->h - 46, 112, 30 };
+		return (struct rect){ 8, w->h - 34, 104, 27 };
+	return (struct rect){ w->w - (i + 1) * 110 - 2, w->h - 34, 104, 27 };
 }
 
 static struct rect
 ask_field(struct window *w)
 {
-	return (struct rect){ 76, 58, w->w - 96, 32 };
+	return (struct rect){ 66, 40, w->w - 74, 28 };
 }
 
 static void
@@ -420,21 +421,20 @@ ask_paint(struct window *w, struct surface *s)
 {
 	struct ask *a = w->data;
 
-	gradient(s, (struct rect){ 0, 0, s->w, s->h }, theme.panel_top,
-	    theme.panel_bottom);
-	icon_draw(s, a->typed ? ICON_EDITOR : ICON_INFO, 20, 20, 40);
-	text_fit(s, 76, a->typed ? 40 : 46, s->w - 92, a->question, 16, 0,
+	plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
+	icon_draw(s, a->typed ? ICON_EDITOR : ICON_INFO, 14, 12, 38);
+	text_fit(s, 66, a->typed ? 27 : 37, s->w - 76, a->question, 16, 0,
 	    theme.ink);
 	if (a->typed)
 		field_draw(s, ask_field(w), &a->field, NULL,
 		    window_focused(w));
-	button_draw(s, ask_button(w, 0), a->button, a->over == 1, true);
+	button_draw(s, ask_button(w, 0), a->button, a->over == 1, BUTTON_MAIN);
 	if (ask_choice(a))
 		button_draw(s, ask_button(w, 1), "Cancel", a->over == 2,
-		    false);
+		    BUTTON_PLAIN);
 	if (a->save)
 		button_draw(s, ask_button(w, 2), "Don't Save", a->over == 3,
-		    false);
+		    BUTTON_PLAIN);
 }
 
 static void
@@ -516,16 +516,17 @@ ask_window(struct ask *a)
 {
 	struct window *w;
 	int width = text_width(a->question, 16, 0) + 100, least = a->typed ||
-	    a->save ? 460 : 360;
+	    a->save ? 420 : 340;
 
 	w = window_new(&ask_app, a, ask_choice(a) ? a->button : "bryairBSD",
-	    width < least ? least : width, a->typed ? 152 : 130);
+	    width < least ? least : width, a->typed ? 114 : 98);
 	if (w == NULL) {
 		free(a);
 		return 0;
 	}
 	w->fixed = true;
 	w->above = true;
+	window_center(w);
 	return w->id;
 }
 
@@ -598,23 +599,24 @@ static void
 about_paint(struct window *w, struct surface *s)
 {
 	struct about *a = w->data;
-	int i, y = 262, tw;
+	int i, y = 254, tw;
 	struct surface *big;
 
-	gradient(s, (struct rect){ 0, 0, s->w, s->h }, theme.panel_top,
-	    theme.panel_bottom);
+	plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
+	pane_draw(s, (struct rect){ 1, 1, s->w - 2, 226 });
 	big = surface_scaled(logo, 236, 160);
 	if (big != NULL)
 		blit(s, big, (struct rect){ 0, 0, 236, 160 }, (s->w - 236) / 2,
-		    22);
+		    14);
 	surface_free(big);
 	tw = text_width("bryairBSD", 32, TEXT_BOLD);
-	text(s, (s->w - tw) / 2, 222, "bryairBSD", 32, TEXT_BOLD, theme.ink);
-	for (i = 0; i < a->n; i++, y += 24) {
+	text(s, (s->w - tw) / 2, 210, "bryairBSD", 32, TEXT_BOLD,
+	    theme.pane_ink);
+	for (i = 0; i < a->n; i++, y += 21) {
 		tw = text_width(a->lines[i][0], 14, TEXT_BOLD);
-		text(s, 128 - tw, y, a->lines[i][0], 14, TEXT_BOLD,
+		steel_text(s, 108 - tw, y, a->lines[i][0], 14, TEXT_BOLD,
 		    theme.soft);
-		text_fit(s, 142, y, s->w - 158, a->lines[i][1], 14, 0,
+		text_fit(s, 120, y, s->w - 128, a->lines[i][1], 14, 0,
 		    theme.ink);
 	}
 }
@@ -684,8 +686,8 @@ about_open(void)
 	about_line(a, "Memory", buf);
 	snprintf(buf, sizeof(buf), "%d \xc3\x97 %d", output.w, output.h);
 	about_line(a, "Screen", buf);
-	w = window_new(&about_app, a, "About bryairBSD", 460,
-	    262 + a->n * 24);
+	w = window_new(&about_app, a, "About bryairBSD", 400,
+	    242 + a->n * 21);
 	if (w == NULL)
 		free(a);
 	else

@@ -169,6 +169,16 @@ void bde_line(struct bde_image *s, float x0, float y0, float x1, float y1,
 int bde_text(struct bde_image *s, int x, int y, const char *text, int size,
     int style, uint32_t color);
 int bde_text_width(const char *text, int size, int style);
+/* What the desktop's own windows are made of: a plate of steel; the rim of
+ * something that's set into it, drawn after what's inside; and dark glass, for
+ * numbers and the like that change by themselves, with its color of text. */
+void bde_plate(struct bde_image *s, const struct bde_look *look, int x, int y,
+    int w, int h);
+void bde_well(struct bde_image *s, const struct bde_look *look, int x, int y,
+    int w, int h);
+void bde_glass(struct bde_image *s, const struct bde_look *look, int x, int y,
+    int w, int h);
+uint32_t bde_glass_ink(const struct bde_look *look);
 void bde_button(struct bde_image *s, const struct bde_look *look, int x, int y,
     int w, int h, const char *label, bool hover, bool main);
 
@@ -199,7 +209,7 @@ struct bde_image *bde_ui_image(struct bde_ui *u);
 
 /* Fields and lists can say several of these at once. */
 enum { BDE_UI_CHANGED = 1, BDE_UI_ENTER = 2, BDE_UI_MARKED = 4 };
-enum { BDE_UI_HIGH = 30, BDE_UI_ROW = 28 };	/* a button's and a row's height */
+enum { BDE_UI_HIGH = 28, BDE_UI_ROW = 24 };	/* of a button, and a row */
 
 void bde_ui_label(struct bde_ui *u, int x, int y, int w, const char *text,
     int size, int style, uint32_t color);	/* cut off at the end if long */

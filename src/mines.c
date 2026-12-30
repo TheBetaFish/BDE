@@ -8,13 +8,13 @@
 
 #include "look.h"
 
-enum { CELL = 28, HEAD = 46, PAD = 10, MAXW = 26, MAXH = 16 };
+enum { HEAD = 40, MAXW = 26, MAXH = 16 };
 
 static const struct {
 	const char *name;
-	int w, h, mines;
-} levels[3] = { { "Easy", 9, 9, 10 }, { "Medium", 16, 13, 34 },
-	{ "Hard", 26, 16, 82 } };
+	int w, h, mines, cell;
+} levels[3] = { { "Easy", 9, 9, 10, 34 }, { "Medium", 16, 13, 34, 28 },
+	{ "Hard", 26, 16, 82, 26 } };
 
 struct mines {
 	int level;
@@ -38,6 +38,26 @@ new_game(struct window *w, int level)
 	g->started = g->lost = g->won = false;
 	g->took = 0;
 	window_dirty(w);
+}
+
+/* The window is as big as the level needs. */
+static int
+wide_for(int level)
+{
+	return levels[level].w * levels[level].cell + 2;
+}
+
+static int
+high_for(int level)
+{
+	return HEAD + levels[level].h * levels[level].cell + 2;
+}
+
+static void
+change(struct window *w, int level)
+{
+	new_game(w, level);
+	window_fit(w, wide_for(level), high_for(level));
 }
 
 /* The first field that's opened, and those around it, are always free. */
@@ -121,32 +141,62 @@ static struct rect
 cell(struct window *w, int x, int y)
 {
 	struct mines *g = w->data;
-	int x0 = (w->w - levels[g->level].w * CELL) / 2;
-	int y0 = HEAD + (w->h - HEAD - levels[g->level].h * CELL) / 2;
+	int size = levels[g->level].cell;
 
-	return (struct rect){ x0 + x * CELL, y0 + y * CELL, CELL, CELL };
+	return (struct rect){ 1 + x * size, HEAD + 1 + y * size, size, size };
 }
 
 static void
 head_do(struct window *w, struct surface *s, const struct mouse *m)
 {
 	struct mines *g = w->data;
-	int i, x = PAD, level = -1;
+	int i, all = 0, wide[3], x, level = -1;
 
 	g->ui.w = w;
 	ui_begin(&g->ui, s, m, 0, 0, w->w);
-	for (i = 0; i < 3; i++) {
-		int bw = text_width(levels[i].name, 14, TEXT_BOLD) + 20;
-
-		if (ui_button(&g->ui, (struct rect){ x, 9, bw, 28 },
+	for (i = 0; i < 3; i++)
+		all += wide[i] = text_width(levels[i].name, 14, TEXT_BOLD) +
+		    16;
+	x = (w->w - all) / 2;
+	for (i = 0; i < 3; x += wide[i++])
+		if (ui_button(&g->ui, (struct rect){ x, 5, wide[i] - 2, 26 },
 		    levels[i].name, i == g->level))
 			level = i;
-		x += bw + 6;
-	}
 	ui_end(&g->ui);
 	if (level < 0)
 		return;
-	new_game(w, level);
+	change(w, level);
+}
+
+/* So many of them next to each other shouldn't shine as buttons do. */
+static void
+tile(struct surface *s, struct rect r, bool hot)
+{
+	uint32_t c = mix(theme.button_top, theme.button_bottom, 55, 100);
+
+	if (hot)
+		c = mix(c, theme.accent, 35, 100);
+	round_fill(s, r, bend(4), bend(4), mix(c, 0xffffffff, theme.dark ? 6 :
+	    30, 100), mix(c, 0xff000000, 5, 100));
+	fill(s, (struct rect){ r.x, r.y, r.w - 1, 2 }, theme.dark ?
+	    0x30ffffff : 0xb0ffffff);
+	fill(s, (struct rect){ r.x, r.y, 2, r.h - 1 }, theme.dark ?
+	    0x20ffffff : 0x80ffffff);
+	fill(s, (struct rect){ r.x + 1, r.y + r.h - 2, r.w - 1, 2 },
+	    0x38000000);
+	fill(s, (struct rect){ r.x + r.w - 2, r.y + 1, 2, r.h - 1 },
+	    0x28000000);
+}
+
+/* A number behind glass */
+enum { COUNTER = 58 };
+
+static void
+counter(struct surface *s, int x, const char *str)
+{
+	pane_draw(s, (struct rect){ x, 3, COUNTER, 30 });
+	text(s, x + (COUNTER - text_width(str, 18, TEXT_BOLD)) / 2, 24, str,
+	    18, TEXT_BOLD, theme.pane_ink);
 }
 
 static void
@@ -160,35 +210,24 @@ mines_paint(struct window *w, struct surface *s)
 	    0xffa0a0a0 };
 	struct mines *g = w->data;
 	int left = levels[g->level].mines, x, y, secs;
+	struct rect field = { 0, HEAD, wide_for(g->level), s->h - HEAD };
 	char buf[48];
 
-	gradient(s, (struct rect){ 0, 0, s->w, s->h }, theme.panel_top,
-	    theme.panel_bottom);
+	plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
+	fill(s, field, theme.trough);
 	for (y = 0; y < levels[g->level].h; y++)
 		for (x = 0; x < levels[g->level].w; x++) {
 			struct rect r = cell(w, x, y);
 			bool open = g->at[y][x].open, end = g->lost || g->won;
-			struct rect in = { r.x + 1, r.y + 1, CELL - 2, CELL -
-			    2 };
-			float cx = r.x + CELL / 2.0f, cy = r.y + CELL / 2.0f;
+			struct rect in = { r.x, r.y, r.w - 1, r.h - 1 };
+			float cx = r.x + r.w / 2.0f, cy = r.y + r.h / 2.0f;
 
 			left -= g->at[y][x].flag;
 			if (open)
-				round_fill(s, in, bend(3), bend(3),
-				    g->at[y][x].mine ? 0xffe06050 :
-				    theme.field, g->at[y][x].mine ?
-				    0xffb83428 : theme.field);
-			else {
-				bool hot = x == g->hx && y == g->hy && !end;
-
-				round_fill(s, in, bend(4), bend(4), hot ? mix(
-				    theme.button_top, theme.accent, 25, 100) :
-				    theme.button_top, hot ? mix(
-				    theme.button_bottom, theme.accent, 25,
-				    100) : theme.button_bottom);
-				round_line(s, in, bend(4), bend(4), 1,
-				    theme.button_edge);
-			}
+				fill(s, in, g->at[y][x].mine ? 0xffd04a3c :
+				    theme.paper);
+			else
+				tile(s, in, x == g->hx && y == g->hy && !end);
 			if (g->at[y][x].flag && !(end && !g->at[y][x].mine)) {
 				struct point2 flag[] = { { cx - 3, cy - 8 },
 				    { cx + 7, cy - 4 }, { cx - 3, cy } };
@@ -197,8 +236,8 @@ mines_paint(struct window *w, struct surface *s)
 				    theme.ink);
 				polygon(s, flag, 3, 0xffe0473c);
 			} else if (end && g->at[y][x].mine)
-				icon_draw(s, ICON_MINES, r.x + 5, r.y + 5,
-				    18);
+				icon_draw(s, ICON_MINES, (int)cx - 9, (int)cy -
+				    9, 18);
 			else if (g->at[y][x].flag) {	/* a wrong one */
 				line(s, cx - 5, cy - 5, cx + 5, cy + 5, 2.4f,
 				    0xffe0473c);
@@ -208,7 +247,7 @@ mines_paint(struct window *w, struct surface *s)
 				snprintf(buf, sizeof(buf), "%d",
 				    g->at[y][x].near);
 				text(s, (int)cx - text_width(buf, 17,
-				    TEXT_BOLD) / 2, r.y + 20, buf, 17,
+				    TEXT_BOLD) / 2, (int)cy + 6, buf, 17,
 				    TEXT_BOLD, (theme.dark ? dark : light)[
 				    g->at[y][x].near]);
 			}
@@ -216,10 +255,11 @@ mines_paint(struct window *w, struct surface *s)
 	head_do(w, s, NULL);
 	secs = g->started ? (int)((g->lost || g->won ? g->took : now_ms() -
 	    g->since) / 1000) : 0;
-	snprintf(buf, sizeof(buf), "%d left   %d:%02d", left, secs / 60, secs %
-	    60);
-	text(s, s->w - PAD - text_width(buf, 14, TEXT_BOLD), 28, buf, 14,
-	    TEXT_BOLD, theme.ink);
+	well_draw(s, field);
+	snprintf(buf, sizeof(buf), "%d", left);
+	counter(s, 1, buf);
+	snprintf(buf, sizeof(buf), "%d:%02d", secs / 60, secs % 60);
+	counter(s, s->w - 1 - COUNTER, buf);
 }
 
 static void
@@ -231,8 +271,8 @@ mines_mouse(struct window *w, const struct mouse *m)
 
 	head_do(w, NULL, m);
 	if (m->what != MOUSE_LEAVE && m->x >= first.x && m->y >= first.y) {
-		x = (m->x - first.x) / CELL;
-		y = (m->y - first.y) / CELL;
+		x = (m->x - first.x) / first.w;
+		y = (m->y - first.y) / first.w;
 		if (x >= levels[g->level].w || y >= levels[g->level].h)
 			x = y = -1;
 	}
@@ -259,7 +299,7 @@ mines_key(struct window *w, const struct key *k)
 	if (k->plain == 'n' || k->ch == K_F1 + 1 || k->ch == '\r')
 		new_game(w, g->level);
 	else if (k->ch >= '1' && k->ch <= '3')
-		new_game(w, (int)k->ch - '1');
+		change(w, (int)k->ch - '1');
 }
 
 static void
@@ -293,9 +333,7 @@ mines_open(void)
 	if (g == NULL)
 		return;
 	srand((unsigned)time(NULL) ^ (unsigned)now_ms());
-	/* As big as the hardest one needs, so it never has to grow. */
-	w = window_new(&mines_app, g, "Mines", MAXW * CELL + 2 * PAD, HEAD +
-	    MAXH * CELL + PAD);
+	w = window_new(&mines_app, g, "Mines", wide_for(1), high_for(1));
 	if (w == NULL) {
 		free(g);
 		return;

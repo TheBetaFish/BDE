@@ -8,7 +8,8 @@
 #include "programs.h"
 #include "wall.h"
 
-enum { SIDE = 176, THUMB_W = 158, THUMB_H = 99, PAGES = 6 };
+enum { SIDE = 172, WIDE = SIDE + 536, LEAST = 252, THUMB_W = 158,
+	THUMB_H = 99, PAGES = 6 };
 
 static const struct {
 	const char *name;
@@ -33,7 +34,7 @@ static unsigned config_id;
 static struct rect
 page_track(struct window *w)
 {
-	return (struct rect){ w->w - 12, 4, 10, w->h - 8 };
+	return (struct rect){ w->w - 11, 1, 10, w->h - 2 };
 }
 
 /* ---- The pages ---- */
@@ -108,7 +109,7 @@ page_background(struct ui *u, struct config *c)
 	ui_heading(u, "Background");
 	if (u->s != NULL)
 		thumbs_update(c);
-	top = u->y + 4;
+	top = u->y + 6;
 	for (i = 0; i < WALL_COUNT; i++) {
 		struct rect r = { u->x + i % 3 * (THUMB_W + 14), top + i / 3 *
 		    (THUMB_H + 36), THUMB_W, THUMB_H };
@@ -143,15 +144,15 @@ page_background(struct ui *u, struct config *c)
 			    r.w + 6, r.h + 6 }, bend(4), bend(4), 3,
 			    theme.accent);
 		else
-			round_line(u->s, r, 0, 0, 1, state & UI_HOT ?
-			    theme.accent : theme.line);
+			sunken(u->s, r, 0, state & UI_HOT ? theme.accent :
+			    theme.rim, theme.lip, 0x30);
 		text(u->s, r.x + (THUMB_W - text_width(wall_names[i], 13,
 		    0)) / 2, r.y + THUMB_H + 18, wall_names[i], 13, settings.
 		    wallpaper == i ? TEXT_BOLD : 0, theme.ink);
 	}
 	u->y = top + (WALL_COUNT + 2) / 3 * (THUMB_H + 36) + 2;
 	if (ui_button(u, (struct rect){ u->x, u->y, 190, 30 },
-	    "Choose a Picture\xe2\x80\xa6", false))
+	    "Choose a Picture\xe2\x80\xa6", BUTTON_PLAIN))
 		choose_picture();
 	if (u->s != NULL && settings.picture[0] != '\0')
 		text_fit(u->s, u->x + 204, u->y + 20, u->width - 204,
@@ -352,7 +353,7 @@ page_do(struct window *w, struct surface *s, const struct mouse *m)
 	bool changed = false;
 
 	u->w = w;
-	ui_begin(u, s, m, SIDE + 24, 14 - off, w->w - SIDE - 24 - 28);
+	ui_begin(u, s, m, SIDE + 12, 4 - off, w->w - SIDE - 12 - 14);
 	switch (c->page) {
 	case PAGE_BACKGROUND:
 		changed = page_background(u, c);
@@ -373,7 +374,7 @@ page_do(struct window *w, struct surface *s, const struct mouse *m)
 		changed = page_terminal(u);
 		break;
 	}
-	c->tall = u->y + off + 16;
+	c->tall = u->y + off + 8;
 	ui_end(u);
 	if (changed)
 		desk_settings();
@@ -384,40 +385,57 @@ page_do(struct window *w, struct surface *s, const struct mouse *m)
 static struct rect
 page_row(int i)
 {
-	return (struct rect){ 8, 10 + i * 36, SIDE - 16, 34 };
+	return (struct rect){ 1, 1 + i * 30, SIDE - 7, 30 };
 }
 
 static void
 config_paint(struct window *w, struct surface *s)
 {
 	struct config *c = w->data;
-	struct rect all;
+	struct rect all, list = { 0, 0, SIDE - 5, s->h - 36 };
 	int i;
 
-	fill(s, (struct rect){ 0, 0, s->w, s->h }, theme.paper);
+	plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
 	all = surface_clip(s, (struct rect){ SIDE, 0, s->w - SIDE, s->h });
 	page_do(w, s, NULL);
 	scroll_size(&c->scroll, c->tall, w->h);
 	scroll_draw(s, &c->scroll, page_track(w));
 	s->clip = all;
-	gradient(s, (struct rect){ 0, 0, SIDE, s->h }, theme.panel_top,
-	    theme.panel_bottom);
-	fill(s, (struct rect){ SIDE - 1, 0, 1, s->h }, theme.line);
+	fill(s, list, theme.paper);
 	for (i = 0; i < PAGES; i++) {
 		struct rect r = page_row(i);
 		bool on = i == c->page;
 
-		if (on) {
+		if (on)
 			accent_fill(s, r, false);
-			round_fill(s, (struct rect){ r.x + 6, r.y + 5, 24,
+		else if (i % 2 == 1)
+			fill(s, r, theme.paper_other);
+		if (on)
+			round_fill(s, (struct rect){ r.x + 6, r.y + 3, 24,
 			    24 }, bend(4), bend(4), 0xd0ffffff, 0xd0ffffff);
-		}
-		icon_draw(s, pages[i].icon, r.x + 8, r.y + 7, 20);
-		text(s, r.x + 40, r.y + 22, pages[i].name, 14, 0, on ?
+		icon_draw(s, pages[i].icon, r.x + 8, r.y + 5, 20);
+		text(s, r.x + 38, r.y + 20, pages[i].name, 14, 0, on ?
 		    0xffffffff : theme.ink);
 	}
-	button_draw(s, (struct rect){ 12, w->h - 42, SIDE - 24, 30 },
-	    "Start Over", false, false);
+	well_draw(s, list);
+	button_draw(s, (struct rect){ 0, w->h - 30, SIDE - 5, 28 },
+	    "Start Over", 0, BUTTON_PLAIN);
+}
+
+/* The window is as high as its page needs. */
+static int
+high_for(const struct config *c)
+{
+	return c->tall < LEAST ? LEAST : c->tall > 560 ? 560 : c->tall;
+}
+
+static void
+config_fit(struct window *w)
+{
+	struct config *c = w->data;
+
+	page_do(w, NULL, NULL);
+	window_fit(w, w->w, high_for(c));
 }
 
 static void
@@ -431,6 +449,7 @@ config_page(struct window *w, int page)
 	c->scroll = (struct scroll){ 0 };
 	c->ui.hot = c->ui.active = 0;
 	window_dirty(w);
+	config_fit(w);
 }
 
 static void
@@ -458,7 +477,7 @@ config_mouse(struct window *w, const struct mouse *m)
 		for (i = 0; i < PAGES; i++)
 			if (rect_has(page_row(i), m->x, m->y))
 				config_page(w, i);
-		if (rect_has((struct rect){ 12, w->h - 42, SIDE - 24, 30 },
+		if (rect_has((struct rect){ 0, w->h - 30, SIDE - 5, 28 },
 		    m->x, m->y))
 			ask_open("Put all settings back to how they were at "
 			    "first?", "Start Over", start_over);
@@ -525,12 +544,14 @@ settings_open(int page)
 	if (c == NULL)
 		return;
 	c->page = page < 0 ? 0 : page;
-	w = window_new(&config_app, c, "Settings", SIDE + 554, 560);
+	page_do(&(struct window){ .data = c, .w = WIDE, .h = 560 }, NULL,
+	    NULL);
+	w = window_new(&config_app, c, "Settings", WIDE, high_for(c));
 	if (w == NULL) {
 		free(c);
 		return;
 	}
-	w->min_w = SIDE + 554;
-	w->min_h = 300;
+	w->min_w = WIDE;
+	w->min_h = LEAST;
 	config_id = w->id;
 }

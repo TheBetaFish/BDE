@@ -6,7 +6,7 @@
 
 #include "look.h"
 
-enum { TITLE = 30, BORDER = 1, SHADOW = 48, MAXWINDOWS = 64 };
+enum { TITLE = 26, BORDER = 5, SHADOW = 48, MAXWINDOWS = 64 };
 
 /* From desk.c */
 extern struct surface *screen;

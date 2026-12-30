@@ -694,6 +694,68 @@ steel(struct surface *s, struct rect r, uint32_t top, uint32_t bottom,
 	spread(steel_rows, &w, w.c.y, w.c.y + w.c.h, area(w.c) * 4);
 }
 
+static void
+lip_draw(struct surface *s, struct rect r, float radius, uint32_t lip)
+{
+	int in = (int)radius;
+
+	fill(s, (struct rect){ r.x + in, r.y + r.h, r.w - 2 * in, 1 }, lip);
+}
+
+void
+raised(struct surface *s, struct rect r, float radius, uint32_t top,
+    uint32_t bottom, uint32_t edge, uint32_t lip, bool down)
+{
+	int in = (int)radius < 1 ? 1 : (int)radius, half = r.h / 2;
+	float inner = radius > 1 ? radius - 1 : 0;
+
+	if (down) {
+		round_fill(s, r, radius, radius, mix(bottom, edge, 30, 100),
+		    mix(bottom, top, 30, 100));
+		sunken(s, r, radius, edge, lip, 0x50);
+		return;
+	}
+	round_fill(s, r, radius, radius, top, bottom);
+	/* The lower half begins darker, so the upper one shines. */
+	round_fill(s, (struct rect){ r.x + 1, r.y + half, r.w - 2, r.h - half -
+	    1 }, 0, inner, 0x1c000000, 0x04000000);
+	fill(s, (struct rect){ r.x + in, r.y + 1, r.w - 2 * in, 1 },
+	    0x90ffffff);
+	fill(s, (struct rect){ r.x + in, r.y + r.h - 2, r.w - 2 * in, 1 },
+	    0x20000000);
+	round_line(s, r, radius, radius, 1, edge);
+	lip_draw(s, r, radius, lip);
+}
+
+void
+sunken(struct surface *s, struct rect r, float radius, uint32_t edge,
+    uint32_t lip, int shade)
+{
+	int in = (int)radius < 1 ? 1 : (int)radius, i;
+
+	for (i = 0; i < 4; i++, shade = shade * 45 / 100) {
+		fill(s, (struct rect){ r.x + in, r.y + 1 + i, r.w - 2 * in,
+		    1 }, (uint32_t)shade << 24);
+		if (i < 2)
+			fill(s, (struct rect){ r.x + 1 + i, r.y + in, 1, r.h -
+			    2 * in }, (uint32_t)(shade / 2) << 24);
+	}
+	round_line(s, r, radius, radius, 1, edge);
+	lip_draw(s, r, radius, lip);
+}
+
+void
+pane(struct surface *s, struct rect r, float radius, uint32_t top,
+    uint32_t bottom, uint32_t lip)
+{
+	float inner = radius > 1 ? radius - 1 : 0;
+
+	round_fill(s, r, radius, radius, top, bottom);
+	round_fill(s, (struct rect){ r.x + 1, r.y + 1, r.w - 2, r.h * 45 /
+	    100 }, inner, 0, 0x38ffffff, 0x10ffffff);
+	sunken(s, r, radius, mix(top, 0xff000000, 60, 100), lip, 0x40);
+}
+
 void
 glass_ball(struct surface *s, float cx, float cy, float radius, uint32_t dark,
     uint32_t light)

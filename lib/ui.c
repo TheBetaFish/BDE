@@ -94,8 +94,7 @@ bde_ui_begin(struct bde_ui *u, const struct bde_event *e)
 	u->take = false;
 	u->tab = e->type == BDE_KEY && e->key == '\t' && !(e->mods & (BDE_CTRL |
 	    BDE_ALT)) ? e->mods & BDE_SHIFT ? -1 : 1 : 0;
-	bde_shade(u->image, 0, 0, bde_width(u->w), bde_height(u->w),
-	    u->look->panel_top, u->look->panel_bottom);
+	bde_plate(u->image, u->look, 0, 0, bde_width(u->w), bde_height(u->w));
 	return true;
 }
 
@@ -283,6 +282,12 @@ bend(const struct bde_look *l, float most)
 	return most < l->round ? most : l->round;
 }
 
+static uint32_t
+mix_half(uint32_t a, uint32_t b)
+{
+	return (((a & 0xfefefefe) >> 1) + ((b & 0xfefefefe) >> 1)) | 0xff000000;
+}
+
 static void
 box_draw(struct bde_ui *u, int x, int y, bool on, bool light)
 {
@@ -334,14 +339,16 @@ bde_ui_slider(struct bde_ui *u, int x, int y, int w, float *at)
 		    -0.05f : 0;
 	v = v < 0 ? 0 : v > 1 ? 1 : v;
 	k = x + (int)(v * room);
-	bde_round(u->image, x, y + 8, w, 6, bend(l, 3), l->line, l->line);
+	bde_round(u->image, x, y + 8, w, 6, bend(l, 3), l->paper_other,
+	    l->paper_other);
 	bde_round(u->image, x, y + 8, k - x + 9, 6, bend(l, 3), l->accent,
 	    l->accent);
-	bde_round(u->image, k, y + 2, 18, 18, bend(l, 9), l->button_top,
-	    l->button_bottom);
-	bde_outline(u->image, k, y + 2, 18, 18, bend(l, 9), focus ||
-	    u->hot == at ? 2 : 1, focus || u->hot == at ? l->accent :
-	    l->button_edge);
+	bde_well(u->image, l, x, y + 8, w, 6);
+	bde_button(u->image, l, k + 2, y + 1, 14, 20, "", u->hot == at,
+	    false);
+	if (focus)
+		bde_outline(u->image, k + 2, y + 1, 14, 20, bend(l, 9), 2,
+		    l->accent);
 	*at = v;
 	return v != was;
 }
@@ -543,8 +550,10 @@ bde_ui_field(struct bde_ui *u, int x, int y, int w, char *text, size_t room,
 		p->shift = cursor;
 	bde_round(u->image, x, y, w, BDE_UI_HIGH, bend(l, 5), l->field,
 	    l->field);
-	bde_outline(u->image, x, y, w, BDE_UI_HIGH, bend(l, 5), focus ? 2 : 1,
-	    focus ? l->accent : l->line);
+	bde_well(u->image, l, x, y, w, BDE_UI_HIGH);
+	if (focus)
+		bde_outline(u->image, x, y, w, BDE_UI_HIGH, bend(l, 3), 2,
+		    l->accent);
 	/* Only what's in the field is seen. */
 	part = *u->image;
 	if (x < 0 || y < 0 || x + 5 >= part.w || w <= 10)
@@ -560,8 +569,8 @@ bde_ui_field(struct bde_ui *u, int x, int y, int w, char *text, size_t room,
 		    10, l->hover);
 	}
 	if (text[0] == '\0' && hint != NULL)
-		bde_text(&part, 6, y + 20, hint, 14, 0, l->soft);
-	bde_text(&part, 4 - p->shift, y + 20, text, 14, 0, l->ink);
+		bde_text(&part, 6, y + 19, hint, 14, 0, l->soft);
+	bde_text(&part, 4 - p->shift, y + 19, text, 14, 0, l->ink);
 	if (focus)
 		bde_fill(&part, 4 + cursor - p->shift, y + 6, 2, BDE_UI_HIGH -
 		    12, l->accent);
@@ -617,7 +626,7 @@ bde_ui_list(struct bde_ui *u, int x, int y, int w, int h,
 	if (u->e.type == BDE_MOUSE_DOWN && u->e.button == 1 && u->active ==
 	    selected) {
 		*selected = i;
-		if (i >= 0 && rows[i].box != 0 && u->x < x + 34)
+		if (i >= 0 && rows[i].box != 0 && u->x < x + 30)
 			result |= BDE_UI_MARKED;
 		else if (i >= 0 && u->e.clicks == 2)
 			result |= BDE_UI_ENTER;
@@ -687,25 +696,26 @@ bde_ui_list(struct bde_ui *u, int x, int y, int w, int h,
 		    u->hot_row == i && u->hot == selected ? l->hover : i % 2 ?
 		    l->paper_other : l->paper);
 		if (rows[i].box != 0) {
-			box_draw(u, 10, ry + 5, rows[i].box == 2, on);
-			tx = 38;
+			box_draw(u, 8, ry + 3, rows[i].box == 2, on);
+			tx = 34;
 		}
 		if (rows[i].more != NULL) {
 			right -= bde_text_width(rows[i].more, 13, 0);
-			bde_text(&part, right, ry + 19, rows[i].more, 13, 0,
+			bde_text(&part, right, ry + 17, rows[i].more, 13, 0,
 			    on ? 0xffffffff : l->soft);
 			right -= 10;
 		}
-		bde_ui_label(u, tx, ry + 19, right - tx, rows[i].text, 14, 0,
+		bde_ui_label(u, tx, ry + 17, right - tx, rows[i].text, 14, 0,
 		    ink);
 	}
 	u->image = u->e.image;
 	if (bar) {
 		top = p->shift * (h - 4 - length) / most;
-		bde_round(u->image, x + bw + 3, y + 2 + top, 7, length,
-		    bend(l, 3.5f), l->soft, l->soft);
+		bde_fill(u->image, x + bw + 1, y + 1, 11, h - 2, mix_half(
+		    l->line, l->soft));
+		bde_button(u->image, l, x + bw + 2, y + 2 + top, 10, length,
+		    "", u->active == grip, u->active == grip);
 	}
-	bde_outline(u->image, x, y, w, h, bend(l, 3), focus ? 2 : 1, focus ?
-	    l->accent : l->line);
+	bde_well(u->image, l, x, y, w, h);
 	return result;
 }

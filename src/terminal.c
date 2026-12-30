@@ -1034,9 +1034,10 @@ term_paint(struct window *w, struct surface *s)
 		top = (int)((s->h - h) * (size - t->seen) / (size > 0 ? size :
 		    1));
 		round_fill(s, (struct rect){ s->w - 8, top + 1, 5, h - 2 },
-		    2.5f, 2.5f, 0x80000000 | (scheme()->ink & 0xffffff),
-		    0x80000000 | (scheme()->ink & 0xffffff));
+		    bend(2.5f), bend(2.5f), 0x80000000 | (scheme()->ink &
+		    0xffffff), 0x80000000 | (scheme()->ink & 0xffffff));
 	}
+	sunken(s, all, bend(3), theme.rim, 0, 0x60);
 }
 
 static void

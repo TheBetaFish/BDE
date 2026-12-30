@@ -30,6 +30,9 @@
 #define shadow			bde_i_shadow
 #define steel			bde_i_steel
 #define glass_ball		bde_i_glass_ball
+#define raised			bde_i_raised
+#define sunken			bde_i_sunken
+#define pane			bde_i_pane
 #define blit			bde_i_blit
 #define blit_opaque		bde_i_blit_opaque
 #define blit_alpha		bde_i_blit_alpha
@@ -121,24 +124,74 @@ bde_text_width(const char *str, int size, int style)
 	return text_width(str, size, style);
 }
 
+static uint32_t
+lip(const struct bde_look *look)
+{
+	return look->dark ? 0x26ffffff : 0xa0ffffff;
+}
+
+static float
+bend(const struct bde_look *look, float most)
+{
+	return most < look->round ? most : look->round;
+}
+
+void
+bde_plate(struct bde_image *i, const struct bde_look *look, int x, int y,
+    int w, int h)
+{
+	struct surface s = on(i);
+
+	steel(&s, (struct rect){ x, y, w, h }, look->panel_top,
+	    look->panel_bottom, 3);
+}
+
+void
+bde_well(struct bde_image *i, const struct bde_look *look, int x, int y,
+    int w, int h)
+{
+	struct surface s = on(i);
+
+	sunken(&s, (struct rect){ x, y, w, h }, bend(look, 3),
+	    look->button_edge, lip(look), look->dark ? 0x70 : 0x38);
+}
+
+void
+bde_glass(struct bde_image *i, const struct bde_look *look, int x, int y,
+    int w, int h)
+{
+	struct surface s = on(i);
+
+	pane(&s, (struct rect){ x, y, w, h }, bend(look, 4), mix(look->accent,
+	    0xff040814, 80, 100), mix(look->accent, 0xff081022, 46, 100),
+	    lip(look));
+}
+
+uint32_t
+bde_glass_ink(const struct bde_look *look)
+{
+	return mix(look->accent, 0xffffffff, 88, 100);
+}
+
 void
 bde_button(struct bde_image *i, const struct bde_look *look, int x, int y,
     int w, int h, const char *label, bool hover, bool main)
 {
-	float round = look->round < (uint32_t)h / 2 ? look->round : h / 2.0f;
-	uint32_t top = main ? mix(look->accent, 0xffffffff, 18, 100) :
-	    look->button_top;
-	uint32_t bottom = main ? mix(look->accent, 0xff000000, 12, 100) :
-	    look->button_bottom;
+	struct surface s = on(i);
+	int style = main ? TEXT_BOLD : 0;
+	int tx = x + (w - text_width(label, 14, style)) / 2, ty = y + h / 2 +
+	    5;
 
-	if (hover) {
-		top = mix(top, 0xffffffff, 20, 100);
-		bottom = mix(bottom, look->accent, main ? 0 : 20, 100);
-	}
-	bde_round(i, x, y, w, h, round, top, bottom);
-	bde_outline(i, x, y, w, h, round, 1, main ? mix(look->accent,
-	    0xff000000, 45, 100) : look->button_edge);
-	bde_text(i, x + (w - text_width(label, 14, main ? TEXT_BOLD : 0)) / 2,
-	    y + h / 2 + 5, label, 14, main ? TEXT_BOLD : 0, main ? 0xffffffff :
+	raised(&s, (struct rect){ x, y, w, h }, bend(look, h / 2.0f), main ?
+	    mix(look->accent, 0xffffffff, hover ? 58 : 46, 100) :
+	    look->button_top, main ? hover ? mix(look->accent, 0xffffffff, 16,
+	    100) : look->accent : hover ? mix(look->button_bottom,
+	    look->button_top, 40, 100) : look->button_bottom, main ? mix(
+	    look->accent, 0xff000000, 48, 100) : look->button_edge, lip(look),
+	    false);
+	if (main || !look->dark)
+		bde_i_text(&s, tx, main ? ty - 1 : ty + 1, label, 14, style,
+		    main ? 0x60000000 : 0x80ffffff);
+	bde_i_text(&s, tx, ty, label, 14, style, main ? 0xffffffff :
 	    look->ink);
 }

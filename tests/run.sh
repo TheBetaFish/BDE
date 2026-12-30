@@ -135,7 +135,7 @@ get() { cat "$dir/$1" 2>/dev/null; }
 check "ends cleanly" 0 $status
 check "typing" "Hello, World! {[<|>]}" "$(get typed)"
 check "size of a terminal" "25 80" "$(get size1)"
-check "size when maximized" "37 140" "$(get size2)"
+check "size when maximized" "37 139" "$(get size2)"
 check "copy and paste" "copy_this_word" "$(get pasted)"
 check "where the cursor is" '033 [ 5 ; 7 R' "$(get where | xargs)"
 check "the editor saves" "changed a note" "$(get home/note.txt | xargs)"

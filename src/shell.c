@@ -177,10 +177,13 @@ panel(struct surface *s)
 	struct rect r = { 0, 0, s->w, s->h };
 	int round = corner_low();
 
-	surface_clear(s, 0);
-	round_fill(s, r, round, round, theme.panel_top, theme.panel_bottom);
-	round_line(s, r, round, round, 1, theme.dark ? 0xff4c5661 :
-	    0xff59626b);
+	plate_draw(s, r);
+	fill(s, (struct rect){ 1, 1, s->w - 2, 1 }, theme.shine);
+	fill(s, (struct rect){ 1, 2, 1, s->h - 3 }, theme.lip);
+	fill(s, (struct rect){ s->w - 2, 2, 1, s->h - 3 }, 0x20000000);
+	fill(s, (struct rect){ 1, s->h - 2, s->w - 2, 1 }, 0x30000000);
+	round_cut(s, r, round, round);
+	round_line(s, r, round, round, 1, theme.frame);
 }
 
 /* ---- The bar ---- */
@@ -369,6 +372,13 @@ bar_paint(void)
 		struct window *w;
 		bool on;
 
+		if (p->part == PART_TASK && i > 0 && slots[i - 1].part ==
+		    PART_PIN && !glass) {
+			fill(s, (struct rect){ r.x - 8, 6, 1, h - 12 },
+			    theme.dark ? 0x80000000 : 0x60000000);
+			fill(s, (struct rect){ r.x - 7, 6, 1, h - 12 },
+			    theme.lip);
+		}
 		if (p->part == PART_START) {
 			struct rect in = { 4, 3, r.w - 8, h - 6 };
 
@@ -391,6 +401,16 @@ bar_paint(void)
 		} else if (p->part == PART_CLOCK) {
 			int y = (h + 10) / 2;
 
+			if (settings.bar_look == BAR_STEEL) {
+				pane_draw(s, (struct rect){ r.x + 2, 4, r.w -
+				    7, h - 9 });
+				if (hot || overlays[CALENDAR].open)
+					fill(s, (struct rect){ r.x + 3, 5,
+					    r.w - 9, h - 11 }, 0x20ffffff);
+				text(s, r.x + 11, y, clock_text, size,
+				    TEXT_BOLD, theme.pane_ink);
+				continue;
+			}
 			if (hot || overlays[CALENDAR].open)
 				round_fill(s, (struct rect){ r.x + 3, 4,
 				    r.w - 7, h - 8 }, round, round,
@@ -405,9 +425,11 @@ bar_paint(void)
 			w = tasks[p->index];
 			on = window_focused(w);
 			if (on) {
-				accent_fill(s, r, hot);
-				round_line(s, r, round, round, 1,
-				    theme.accent_edge);
+				struct rect in = { r.x, r.y, r.w, r.h - 1 };
+
+				accent_fill(s, in, hot);
+				sunken(s, in, round, theme.accent_edge,
+				    theme.lip, 0x60);
 				color = 0xffffffff;
 			} else if (glass || settings.bar_look == BAR_PLAIN)
 				round_fill(s, r, round, round, glass ? (hot ?
@@ -415,14 +437,10 @@ bar_paint(void)
 				    0x40808890 : 0x24808890, glass ? (hot ?
 				    0x40ffffff : 0x1cffffff) : hot ?
 				    0x40808890 : 0x24808890);
-			else {
-				round_fill(s, r, round, round, hot ? mix(
-				    theme.button_top, 0xffffffff, 15, 100) :
-				    theme.button_top, hot ? theme.button_over :
-				    theme.button_bottom);
-				round_line(s, r, round, round, 1,
-				    theme.button_edge);
-			}
+			else
+				raised_draw(s, (struct rect){ r.x, r.y, r.w,
+				    r.h - 1 }, round, hot ? UI_HOT : 0,
+				    BUTTON_PLAIN);
 			if (w->minimized)
 				color = mix(ink, theme.dark || glass ?
 				    0xff606a74 : 0xffa0a8b0, 45, 100);
@@ -484,7 +502,7 @@ bar_find(int x, int y)
 
 /* ---- Menus at the pointer ---- */
 
-enum { POPUP_ROW = 28, POPUP_GAP = 9, POPUP_MOST = 24 };
+enum { POPUP_ROW = 25, POPUP_GAP = 8, POPUP_MOST = 24 };
 
 static struct {
 	struct {
@@ -502,11 +520,11 @@ static struct {
 static struct rect
 popup_row(int i)
 {
-	int y = 6, k;
+	int y = 5, k;
 
 	for (k = 0; k < i; k++)
 		y += popup.items[k].line ? POPUP_GAP : POPUP_ROW;
-	return (struct rect){ 5, y, overlays[POPUP].at.w - 10,
+	return (struct rect){ 3, y, overlays[POPUP].at.w - 6,
 	    popup.items[i].line ? POPUP_GAP : POPUP_ROW };
 }
 
@@ -520,33 +538,32 @@ popup_paint(struct surface *s)
 		struct rect r = popup_row(i);
 		bool on = i == popup.hover;
 		uint32_t ink = popup.items[i].off ? mix(theme.soft,
-		    theme.panel_top, 45, 100) : on ? 0xffffffff : theme.ink;
+		    theme.steel, 45, 100) : on ? 0xffffffff : theme.ink;
 
 		if (popup.items[i].line) {
-			fill(s, (struct rect){ r.x + 8, r.y + 4, r.w - 16, 1 },
-			    theme.line);
+			groove_draw(s, r.x + 4, r.y + 3, r.w - 8);
 			continue;
 		}
 		if (on)
 			accent_fill(s, r, false);
 		if (popup.items[i].checked) {
-			line(s, r.x + 10, r.y + 14, r.x + 13.5f, r.y + 18, 2,
+			line(s, r.x + 10, r.y + 12, r.x + 13.5f, r.y + 16, 2,
 			    ink);
-			line(s, r.x + 13.5f, r.y + 18, r.x + 20, r.y + 9, 2,
+			line(s, r.x + 13.5f, r.y + 16, r.x + 20, r.y + 7, 2,
 			    ink);
 		} else if (popup.items[i].icon != ICON_NONE) {
 			if (on)
-				round_fill(s, (struct rect){ r.x + 6, r.y + 3,
-				    22, 22 }, bend(4), bend(4), 0xc0ffffff,
+				round_fill(s, (struct rect){ r.x + 6, r.y + 2,
+				    21, 21 }, bend(4), bend(4), 0xc0ffffff,
 				    0xc0ffffff);
-			icon_draw(s, popup.items[i].icon, r.x + 8, r.y + 5,
-			    18);
+			icon_draw(s, popup.items[i].icon, r.x + 8, r.y + 4,
+			    17);
 		}
-		text(s, r.x + left, r.y + 19, popup.items[i].label, 14, 0,
+		text(s, r.x + left, r.y + 17, popup.items[i].label, 14, 0,
 		    ink);
 		if (popup.items[i].hint[0] != '\0')
 			text(s, r.x + r.w - 10 - text_width(
-			    popup.items[i].hint, 12, 0), r.y + 18,
+			    popup.items[i].hint, 12, 0), r.y + 17,
 			    popup.items[i].hint, 12, 0, on ? 0xd0ffffff :
 			    theme.soft);
 	}
@@ -556,7 +573,7 @@ void
 popup_open(const struct item *items, int n, void (*chosen)(unsigned, int),
     unsigned id)
 {
-	int i, w = 150, h = 12, x = point_x, y = point_y, icons = 0;
+	int i, w = 150, h = 10, x = point_x, y = point_y, icons = 0;
 
 	popup.n = n > POPUP_MOST ? POPUP_MOST : n;
 	for (i = 0; i < popup.n; i++) {
@@ -648,7 +665,8 @@ popup_key(const struct key *k)
 
 /* ---- The menu ---- */
 
-enum { MENU_W = 330, MENU_HEAD = 58, MENU_ROW = 34, MENU_FOOT = 48 };
+enum { MENU_W = 280, MENU_HEAD = 54, MENU_ROW = 27, MENU_FOOT = 40,
+	MENU_LIST = MENU_HEAD + 40 };
 
 static struct {
 	struct field find;
@@ -725,8 +743,8 @@ menu_search(void)
 static struct rect
 menu_row(int i)
 {
-	return (struct rect){ 8, MENU_HEAD + 48 + (i - menu.top) * MENU_ROW,
-	    MENU_W - 16, MENU_ROW };
+	return (struct rect){ 7, MENU_LIST + 1 + (i - menu.top) * MENU_ROW,
+	    MENU_W - 14, MENU_ROW };
 }
 
 static struct rect
@@ -734,8 +752,8 @@ menu_button(int i)
 {
 	int n = output.real ? 4 : 2, h = overlays[MENU].at.h;
 
-	return (struct rect){ MENU_W - 10 - (n - i) * 42, h - MENU_FOOT + 7,
-	    38, 34 };
+	return (struct rect){ MENU_W - 4 - (n - i) * 36, h - MENU_FOOT + 6,
+	    34, 27 };
 }
 
 static const enum icon foot_icons[4] = { ICON_SETTINGS, ICON_QUIT,
@@ -748,16 +766,23 @@ menu_paint(struct surface *s)
 {
 	int round = corner_low(), i;
 	const char *user = getenv("USER");
+	struct rect list;
 
 	panel(s);
-	round_fill(s, (struct rect){ 0, 0, s->w, MENU_HEAD }, round, 0,
-	    mix(theme.accent, 0xff0c1430, 62, 100), theme.accent);
-	fill(s, (struct rect){ round, 1, s->w - 2 * round, 1 }, 0x50ffffff);
+	pane(s, (struct rect){ 0, 0, s->w, MENU_HEAD }, 0, theme.pane_top,
+	    theme.accent, theme.lip);
+	round_cut(s, (struct rect){ 0, 0, s->w, s->h }, round, round);
+	round_line(s, (struct rect){ 0, 0, s->w, s->h }, round, round, 1,
+	    theme.frame);
 	blit(s, logo_menu, (struct rect){ 0, 0, logo_menu->w, logo_menu->h },
-	    12, (MENU_HEAD - logo_menu->h) / 2);
-	text(s, 88, 36, "bryairBSD", 20, TEXT_BOLD, 0xffffffff);
-	field_draw(s, (struct rect){ 12, MENU_HEAD + 10, s->w - 24, 30 },
+	    10, (MENU_HEAD - logo_menu->h) / 2);
+	text(s, 82, 35, "bryairBSD", 20, TEXT_BOLD, 0x80000000);
+	text(s, 82, 34, "bryairBSD", 20, TEXT_BOLD, 0xffffffff);
+	field_draw(s, (struct rect){ 6, MENU_HEAD + 7, s->w - 12, 26 },
 	    &menu.find, "Type to search", true);
+	list = (struct rect){ 6, MENU_LIST, s->w - 12, s->h - MENU_LIST -
+	    MENU_FOOT };
+	fill(s, list, theme.paper);
 	for (i = menu.top; i < menu.n && i < menu.top + menu.rows; i++) {
 		struct rect r = menu_row(i);
 		const struct program *p = menu.found[i];
@@ -765,39 +790,36 @@ menu_paint(struct surface *s)
 
 		if (on) {
 			accent_fill(s, r, false);
-			round_fill(s, (struct rect){ r.x + 6, r.y + 4, 26,
-			    26 }, bend(5), bend(5), 0xd0ffffff, 0xd0ffffff);
-		}
-		program_draw(s, p, r.x + 8, r.y + 6, 22);
-		text_fit(s, r.x + 44, r.y + 22, r.w - 52, p->name, 15, 0, on ?
+			round_fill(s, (struct rect){ r.x + 6, r.y + 2, 23,
+			    23 }, bend(5), bend(5), 0xd0ffffff, 0xd0ffffff);
+		} else if ((i - menu.top) % 2 == 1)
+			fill(s, r, theme.paper_other);
+		program_draw(s, p, r.x + 8, r.y + 4, 19);
+		text_fit(s, r.x + 38, r.y + 19, r.w - 46, p->name, 14, 0, on ?
 		    0xffffffff : theme.ink);
 	}
 	if (menu.n > menu.rows) {
-		struct rect list = menu_row(menu.top);
 		int h = menu.rows * MENU_ROW;
 
-		round_fill(s, (struct rect){ s->w - 7, list.y + h * menu.top /
-		    menu.n, 4, h * menu.rows / menu.n }, 2, 2, theme.soft,
-		    theme.soft);
+		fill(s, (struct rect){ s->w - 12, list.y + 1 + h * menu.top /
+		    menu.n, 4, h * menu.rows / menu.n }, theme.soft);
 	}
 	if (menu.n == 0)
-		text(s, 20, MENU_HEAD + 74, "Nothing found", 15, 0,
+		text(s, 16, MENU_LIST + 24, "Nothing found", 14, 0,
 		    theme.soft);
-	fill(s, (struct rect){ 12, s->h - MENU_FOOT, s->w - 24, 1 },
-	    theme.line);
+	well_draw(s, list);
 	if (menu.foot >= 0)
-		text(s, 20, s->h - MENU_FOOT + 29, foot_names[menu.foot], 14,
-		    0, theme.soft);
-	else if (user != NULL)
-		text_fit(s, 20, s->h - MENU_FOOT + 29, 130, user, 14,
-		    TEXT_BOLD, theme.ink);
+		steel_text(s, 10, s->h - MENU_FOOT + 25, foot_names[menu.foot],
+		    14, 0, theme.soft);
+	else if (user != NULL && text_width(user, 14, TEXT_BOLD) < 120)
+		steel_text(s, 10, s->h - MENU_FOOT + 25, user, 14, TEXT_BOLD,
+		    theme.ink);
 	for (i = 0; i < (output.real ? 4 : 2); i++) {
 		struct rect r = menu_button(i);
 
-		if (menu.foot == i)
-			round_fill(s, r, bend(6), bend(6), theme.hover,
-			    theme.hover);
-		icon_draw(s, foot_icons[i], r.x + 8, r.y + 6, 22);
+		raised_draw(s, r, bend(6), menu.foot == i ? UI_HOT : 0,
+		    BUTTON_PLAIN);
+		icon_draw(s, foot_icons[i], r.x + 8, r.y + 4, 18);
 	}
 }
 
@@ -805,7 +827,7 @@ void
 menu_toggle(void)
 {
 	struct rect area = work_area();
-	int around = MENU_HEAD + 48 + 8 + MENU_FOOT, h;
+	int around = MENU_LIST + 2 + MENU_FOOT, h;
 
 	if (overlays[MENU].open) {
 		overlay_hide(MENU);
@@ -1073,7 +1095,7 @@ static struct {
 static struct rect
 calendar_arrow(int i)
 {
-	return (struct rect){ i == 0 ? 10 : 252, 12, 28, 28 };
+	return (struct rect){ i == 0 ? 7 : 249, 7, 34, 26 };
 }
 
 static void
@@ -1084,6 +1106,7 @@ calendar_paint(struct surface *s)
 	time_t now = time(NULL);
 	struct tm today, tm = { .tm_year = calendar.year, .tm_mon =
 	    calendar.month, .tm_mday = 1, .tm_hour = 12, .tm_isdst = -1 };
+	struct rect list = { 7, 39, s->w - 14, s->h - 39 - 28 };
 	char buf[64];
 	int i, d, first, last;
 
@@ -1092,21 +1115,23 @@ calendar_paint(struct surface *s)
 		return;
 	first = (tm.tm_wday + 6) % 7;
 	strftime(buf, sizeof(buf), "%B %Y", &tm);
-	text(s, (s->w - text_width(buf, 16, TEXT_BOLD)) / 2, 32, buf, 16,
+	steel_text(s, (s->w - text_width(buf, 15, TEXT_BOLD)) / 2, 25, buf, 15,
 	    TEXT_BOLD, theme.ink);
 	for (i = 0; i < 2; i++) {
 		struct rect r = calendar_arrow(i);
-		float x = r.x + 14, k = i == 0 ? 3 : -3;
+		float x = r.x + 17, k = i == 0 ? 3 : -3;
 
-		if (calendar.over == i + 1)
-			round_fill(s, r, bend(6), bend(6), theme.hover,
-			    theme.hover);
-		line(s, x + k, r.y + 9, x - k, r.y + 14, 2, theme.accent);
-		line(s, x + k, r.y + 19, x - k, r.y + 14, 2, theme.accent);
+		raised_draw(s, r, bend(6), calendar.over == i + 1 ? UI_HOT : 0,
+		    BUTTON_PLAIN);
+		line(s, x + k, r.y + 8, x - k, r.y + 13, 2, theme.mark);
+		line(s, x + k, r.y + 18, x - k, r.y + 13, 2, theme.mark);
 	}
+	fill(s, list, theme.paper);
+	header_draw(s, (struct rect){ list.x, list.y, list.w, 22 });
 	for (i = 0; i < 7; i++)
 		text(s, 12 + i * 38 + (38 - text_width(days[i], 12,
-		    TEXT_BOLD)) / 2, 62, days[i], 12, TEXT_BOLD, theme.soft);
+		    TEXT_BOLD)) / 2, list.y + 15, days[i], 12, TEXT_BOLD,
+		    theme.soft);
 	tm.tm_mon++;
 	tm.tm_mday = 0;
 	tm.tm_isdst = -1;
@@ -1114,7 +1139,8 @@ calendar_paint(struct surface *s)
 	last = tm.tm_mday;
 	for (d = 1; d <= last; d++) {
 		int at = first + d - 1;
-		struct rect r = { 12 + at % 7 * 38, 70 + at / 7 * 30, 38, 30 };
+		struct rect r = { 12 + at % 7 * 38, list.y + 24 + at / 7 * 28,
+		    38, 28 };
 		bool on = d == today.tm_mday && calendar.month ==
 		    today.tm_mon && calendar.year == today.tm_year;
 
@@ -1122,13 +1148,13 @@ calendar_paint(struct surface *s)
 		if (on)
 			accent_fill(s, grown(r, -2), false);
 		text(s, r.x + (38 - text_width(buf, 14, on ? TEXT_BOLD : 0)) /
-		    2, r.y + 20, buf, 14, on ? TEXT_BOLD : 0, on ? 0xffffffff :
+		    2, r.y + 19, buf, 14, on ? TEXT_BOLD : 0, on ? 0xffffffff :
 		    at % 7 >= 5 ? theme.soft : theme.ink);
 	}
 	strftime(buf, sizeof(buf), "Today is %A, %d %B", &today);
-	fill(s, (struct rect){ 12, s->h - 34, s->w - 24, 1 }, theme.line);
-	text(s, (s->w - text_width(buf, 13, 0)) / 2, s->h - 13, buf, 13, 0,
-	    theme.soft);
+	well_draw(s, list);
+	steel_text(s, (s->w - text_width(buf, 13, 0)) / 2, s->h - 10, buf, 13,
+	    0, theme.soft);
 }
 
 static void
@@ -1158,7 +1184,7 @@ calendar_toggle(void)
 	calendar.month = tm.tm_mon;
 	calendar.over = 0;
 	overlay_show(CALENDAR, (struct rect){ screen->w - 296, settings.bar_top
-	    ? area.y + 6 : area.h - 292, 290, 286 });
+	    ? area.y + 6 : area.h - 270, 290, 264 });
 	bar_changed();
 }
 
@@ -1235,8 +1261,10 @@ static int64_t toast_until;
 static void
 tip_paint(struct surface *s)
 {
-	panel(s);
-	text_fit(s, 10, 19, s->w - 16, tip_text, 13, 0, theme.ink);
+	surface_clear(s, 0);
+	pane(s, (struct rect){ 0, 0, s->w, s->h }, bend(5), theme.pane_top,
+	    theme.pane_bottom, 0);
+	text_fit(s, 10, 19, s->w - 16, tip_text, 13, 0, theme.pane_ink);
 }
 
 static void
@@ -1264,9 +1292,11 @@ tip_show(void)
 static void
 toast_paint(struct surface *s)
 {
-	panel(s);
+	surface_clear(s, 0);
+	pane(s, (struct rect){ 0, 0, s->w, s->h }, bend(8), theme.pane_top,
+	    theme.pane_bottom, 0);
 	icon_draw(s, ICON_INFO, 12, 9, 22);
-	text_fit(s, 44, 26, s->w - 56, toast_text, 14, 0, theme.ink);
+	text_fit(s, 44, 25, s->w - 56, toast_text, 14, 0, theme.pane_ink);
 }
 
 void

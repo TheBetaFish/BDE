@@ -36,7 +36,7 @@ static struct rect
 shown(struct window *w)
 {
 	struct paint *p = w->data;
-	int room_w = w->w - SIDE - 20, room_h = w->h - 20;
+	int room_w = w->w - SIDE - 12, room_h = w->h - 12;
 	float sx = (float)room_w / p->canvas->w;
 	float sy = (float)room_h / p->canvas->h, k = sx < sy ? sx : sy;
 	int pw, ph;
@@ -44,7 +44,7 @@ shown(struct window *w)
 	k = k > 1 ? 1 : k;
 	pw = (int)(p->canvas->w * k);
 	ph = (int)(p->canvas->h * k);
-	return (struct rect){ SIDE + 10 + (room_w - pw) / 2, 10 + (room_h -
+	return (struct rect){ SIDE + 6 + (room_w - pw) / 2, 6 + (room_h -
 	    ph) / 2, pw < 1 ? 1 : pw, ph < 1 ? 1 : ph };
 }
 
@@ -357,12 +357,12 @@ side_do(struct window *w, struct surface *s, const struct mouse *m)
 {
 	struct paint *p = w->data;
 	struct ui *u = &p->ui;
-	int i, y = 10, cmd = -1;
+	int i, y = 1, cmd = -1;
 
 	u->w = w;
 	ui_begin(u, s, m, 0, 0, SIDE);
 	for (i = 0; i < TOOLS; i++) {
-		struct rect r = { 8, y, SIDE - 16, 24 };
+		struct rect r = { 1, y, SIDE - 7, 24 };
 		int state = ui_touch(u, r);
 
 		if (state & UI_CLICK) {
@@ -372,20 +372,17 @@ side_do(struct window *w, struct surface *s, const struct mouse *m)
 		if (s != NULL) {
 			bool on = (int)p->tool == i;
 
-			if (on)
-				accent_fill(s, r, false);
-			else if (state & UI_HOT)
-				round_fill(s, r, bend(5), bend(5), theme.hover,
-				    theme.hover);
-			text(s, r.x + 10, r.y + 17, tool_names[i], 14, 0, on ?
+			raised_draw(s, r, 0, state & UI_HOT, on ?
+			    BUTTON_MAIN : BUTTON_PLAIN);
+			text(s, r.x + 9, r.y + 17, tool_names[i], 14, 0, on ?
 			    0xffffffff : theme.ink);
 		}
-		y += 25;
+		y += 23;
 	}
-	y += 6;
+	y += 7;
 	for (i = 0; i < 4; i++) {
 		static const int sizes[4] = { 2, 5, 11, 22 };
-		struct rect r = { 8 + i * 19, y, 19, 26 };
+		struct rect r = { 5 + i * 19, y, 19, 26 };
 
 		if (ui_touch(u, r) & UI_CLICK) {
 			p->size = sizes[i];
@@ -403,7 +400,7 @@ side_do(struct window *w, struct surface *s, const struct mouse *m)
 	}
 	y += 32;
 	for (i = 0; i < COLORS; i++) {
-		struct rect r = { 8 + i % 4 * 19, y + i / 4 * 19, 17, 17 };
+		struct rect r = { 5 + i % 4 * 19, y + i / 4 * 19, 18, 18 };
 
 		if (ui_touch(u, r) & UI_CLICK) {
 			p->color = colors[i];
@@ -412,23 +409,25 @@ side_do(struct window *w, struct surface *s, const struct mouse *m)
 			window_dirty(w);
 		}
 		if (s != NULL) {
-			round_fill(s, r, bend(3), bend(3), colors[i], colors[i]);
-			round_line(s, r, bend(3), bend(3), 1, theme.button_edge);
+			fill(s, r, colors[i]);
+			sunken(s, r, 0, theme.rim, 0, 0x30);
 		}
 	}
 	y += 80;
 	if (s != NULL) {
-		struct rect r = { 8, y, 74, 18 };
+		struct rect r = { 5, y, 75, 18 };
 
-		round_fill(s, r, bend(4), bend(4), p->color, p->color);
-		round_line(s, r, bend(4), bend(4), 1, theme.button_edge);
+		fill(s, r, p->color);
+		sunken(s, r, 0, theme.rim, theme.lip, 0x40);
 	}
 	y += 26;
-	if (ui_button(u, (struct rect){ 8, y, 74, 25 }, "Undo", false))
+	if (ui_button(u, (struct rect){ 1, y, 85, 25 }, "Undo",
+	    BUTTON_PLAIN))
 		cmd = P_UNDO;
-	if (ui_button(u, (struct rect){ 8, y + 29, 74, 25 }, "Clear", false))
+	if (ui_button(u, (struct rect){ 1, y + 28, 85, 25 }, "Clear",
+	    BUTTON_PLAIN))
 		cmd = P_CLEAR;
-	if (ui_button(u, (struct rect){ 8, y + 58, 74, 25 }, "Save",
+	if (ui_button(u, (struct rect){ 1, y + 56, 85, 25 }, "Save",
 	    p->changed))
 		cmd = P_SAVE;
 	ui_end(u);
@@ -443,13 +442,12 @@ paint_paint(struct window *w, struct surface *s)
 	struct rect r = shown(w);
 
 	fill(s, (struct rect){ 0, 0, s->w, s->h }, theme.dark ? 0xff14181d :
-	    0xffaab1b8);
+	    0xff7f8891);
 	blit_stretched(s, p->canvas, r, 255);
 	round_line(s, (struct rect){ r.x - 1, r.y - 1, r.w + 2, r.h + 2 }, 0, 0,
 	    1, 0x60000000);
-	gradient(s, (struct rect){ 0, 0, SIDE - 1, s->h }, theme.panel_top,
-	    theme.panel_bottom);
-	fill(s, (struct rect){ SIDE - 1, 0, 1, s->h }, theme.line);
+	well_draw(s, (struct rect){ SIDE, 0, s->w - SIDE, s->h });
+	plate_draw(s, (struct rect){ 0, 0, SIDE, s->h });
 	side_do(w, s, NULL);
 }
 
@@ -561,8 +559,8 @@ paint_open(const char *path)
 		free(p);
 		return;
 	}
-	p->canvas = surface_new(pic != NULL ? pic->w : 860, pic != NULL ?
-	    pic->h : 540);
+	p->canvas = surface_new(pic != NULL ? pic->w : 760, pic != NULL ?
+	    pic->h : 470);
 	if (p->canvas == NULL) {
 		surface_free(pic);
 		free(p);
@@ -576,13 +574,14 @@ paint_open(const char *path)
 	p->color = colors[0];
 	p->size = 5;
 	/* Saving makes a new file: the picture it came from stays as it is. */
-	w = window_new(&paint_app, p, "Paint", SIDE + 880, 560);
+	w = window_new(&paint_app, p, "Paint", SIDE + p->canvas->w + 12,
+	    p->canvas->h + 12);
 	if (w == NULL) {
 		surface_free(p->canvas);
 		free(p);
 		return;
 	}
 	w->min_w = 380;
-	w->min_h = 452;
+	w->min_h = 392;
 	paint_title(w);
 }

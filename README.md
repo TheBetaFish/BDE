@@ -138,6 +138,21 @@ compared with the last one in tiles of 64 by 16 pixels, and only the tiles that
 changed go to the screen. With `check on`, a script for the tests has every
 picture compared with one that's drawn from scratch.
 
+## What it looks like
+
+Everything follows the logo: a planet of dark glass in a ring of steel. Four
+rules make one thing of it, and apps get the same from `libbde`:
+
+- A window is one plate of steel, from its title to its lower edge
+  (`plate_draw`, `bde_plate`).
+- What's read is set into the plate: lists, texts, fields (`well_draw`,
+  `bde_well`).
+- What's pressed sticks out of it, and goes in (`raised_draw`, `bde_button`).
+- What changes by itself is behind dark glass: the clock, a score, a graph
+  (`pane_draw`, `bde_glass`).
+
+A window is as big as what's in it. There's no room that nothing uses.
+
 ## How it's put together
 
 | File | |

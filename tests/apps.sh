@@ -114,7 +114,7 @@ wait 300
 # It stays in the bar
 key super
 type zebra
-click 100 273 3
+click 100 375 3
 wait 200
 key down
 key down
@@ -174,7 +174,7 @@ check "special keys" 1 "$(has 'key 200001 200001 0')"
 check "its menu" 1 "$(has 'chosen 22')"
 check "the mouse" 1 "$(grep -c '^mouse .* 1$' "$dir/log")"
 check "the wheel" 1 "$(has 'wheel 2')"
-check "it gets another size" 1 "$(has 'size 1278x[0-9]*')"
+check "it gets another size" 1 "$(has 'size 1270x[0-9]*')"
 check "it loses the focus" 5 "$(has 'focus 0')"
 check "it's asked to close" 2 "$(has "asked to close")"
 check "a file is picked, and one to replace" 2 "$(has "picked $dir/home/one.txt")"

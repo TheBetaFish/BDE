@@ -7,7 +7,7 @@
 
 #include "bde.h"
 
-enum { CELL = 24, COLS = 24, ROWS = 16, HEAD = 40, PAD = 10, MOST = COLS *
+enum { CELL = 24, COLS = 24, ROWS = 16, HEAD = 36, PAD = 1, MOST = COLS *
 	ROWS, WIDTH = COLS * CELL + 2 * PAD, HEIGHT = ROWS * CELL + HEAD +
 	PAD };
 
@@ -116,28 +116,38 @@ draw(struct bde_image *s, const struct bde_look *look)
 	int i, x, y;
 	char str[64];
 
-	bde_shade(s, 0, 0, s->w, s->h, look->panel_top, look->panel_bottom);
+	bde_plate(s, look, 0, 0, s->w, s->h);
 	snprintf(str, sizeof(str), "%d", score);
-	bde_text(s, PAD + 2, 27, str, 20, BDE_BOLD, look->ink);
+	bde_glass(s, look, 1, 2, 70, 28);
+	bde_text(s, 1 + (70 - bde_text_width(str, 18, BDE_BOLD)) / 2, 22, str,
+	    18, BDE_BOLD, bde_glass_ink(look));
 	snprintf(str, sizeof(str), "Best %d", best);
-	bde_text(s, s->w - PAD - 2 - bde_text_width(str, 14, 0), 26, str, 14,
-	    0, look->soft);
+	bde_text(s, s->w - 4 - bde_text_width(str, 14, 0), 21, str, 14, 0,
+	    look->soft);
+	/* It's played behind glass, too. */
+	bde_shade(s, 0, HEAD - 1, s->w, s->h - HEAD + 1, 0xff0b1428,
+	    0xff12264e);
 	for (y = 0; y < ROWS; y++)
-		for (x = 0; x < COLS; x++)
+		for (x = y % 2; x < COLS; x += 2)
 			bde_fill(s, PAD + x * CELL, HEAD + y * CELL, CELL,
-			    CELL, (x + y) % 2 ? look->paper :
-			    look->paper_other);
+			    CELL, 0x0cffffff);
+	bde_well(s, look, 0, HEAD - 1, s->w, s->h - HEAD + 1);
 	bde_round(s, PAD + food.x * CELL + 4, HEAD + food.y * CELL + 5, CELL -
 	    8, CELL - 8, (CELL - 8) / 2.0f, 0xfff0685a, 0xffc8342a);
 	bde_line(s, PAD + food.x * CELL + CELL / 2.0f, HEAD + food.y * CELL +
 	    6, PAD + food.x * CELL + CELL / 2.0f + 3, HEAD + food.y * CELL + 2,
 	    2, 0xff4a8a30);
 	for (i = length - 1; i >= 0; i--) {
-		uint32_t c = over ? look->soft : i == 0 ? 0xff2c7a3c : i % 2 ?
-		    0xff4aa35c : 0xff55b368;
+		uint32_t c = over ? look->soft : i == 0 ? 0xff2f9a48 : i % 2 ?
+		    0xff4fbf68 : 0xff62d07a;
 
 		bde_round(s, PAD + body[i].x * CELL + 1, HEAD + body[i].y *
-		    CELL + 1, CELL - 2, CELL - 2, i == 0 ? 9 : 6, c, c);
+		    CELL + 1, CELL - 2, CELL - 2, look->round < 6 ? 2 : i ==
+		    0 ? 9 : 6, c, c);
+		bde_fill(s, PAD + body[i].x * CELL + 3, HEAD + body[i].y *
+		    CELL + 2, CELL - 6, 1, 0x60ffffff);
+		bde_fill(s, PAD + body[i].x * CELL + 3, HEAD + body[i].y *
+		    CELL + CELL - 3, CELL - 6, 1, 0x40000000);
 	}
 	for (i = -1; i < 2; i += 2) {
 		float cx = PAD + body[0].x * CELL + CELL / 2.0f + way.x * 4 +
@@ -152,8 +162,7 @@ draw(struct bde_image *s, const struct bde_look *look)
 	if (say != NULL) {
 		int w = bde_text_width(say, 16, BDE_BOLD) + 40;
 
-		bde_round(s, (s->w - w) / 2, HEAD + 60, w, 44, 10, 0xd0101820,
-		    0xd0101820);
+		bde_glass(s, look, (s->w - w) / 2, HEAD + 60, w, 44);
 		bde_text(s, (s->w - w) / 2 + 20, HEAD + 88, say, 16, BDE_BOLD,
 		    0xffffffff);
 	}

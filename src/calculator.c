@@ -8,7 +8,7 @@
 
 #include "look.h"
 
-enum { PAD = 10, SHOWN = 96, COLS = 5, ROWS = 5 };
+enum { PAD = 2, SHOWN = 84, COLS = 5, ROWS = 5 };
 
 struct calculator {
 	struct field line;
@@ -234,19 +234,20 @@ static void
 calculator_do(struct window *w, struct surface *s, const struct mouse *m)
 {
 	struct calculator *c = w->data;
-	int bw = (w->w - 2 * PAD - (COLS - 1) * 6) / COLS, i, k;
-	int bh = (w->h - SHOWN - PAD - (ROWS - 1) * 6) / ROWS;
+	int bw = (w->w - 2 * PAD - (COLS - 1) * 4) / COLS, i, k;
+	int bh = (w->h - SHOWN - PAD - (ROWS - 1) * 4) / ROWS;
 	const char *hit = NULL;
 
 	c->ui.w = w;
 	ui_begin(&c->ui, s, m, 0, 0, w->w);
 	for (i = 0; i < ROWS; i++)
 		for (k = 0; k < COLS; k++) {
-			struct rect r = { PAD + k * (bw + 6), SHOWN + i *
-			    (bh + 6), bw, bh };
+			struct rect r = { PAD + k * (bw + 4), SHOWN + i *
+			    (bh + 4), bw, bh };
 
 			if (ui_button(&c->ui, r, buttons[i][k], i == ROWS -
-			    1 && k == COLS - 1))
+			    1 && k == COLS - 1 ? BUTTON_MAIN : i == 0 ||
+			    k >= COLS - 2 ? BUTTON_DARK : BUTTON_PLAIN))
 				hit = buttons[i][k];
 		}
 	ui_end(&c->ui);
@@ -258,24 +259,22 @@ static void
 calculator_paint(struct window *w, struct surface *s)
 {
 	struct calculator *c = w->data;
-	struct rect r = { PAD, PAD, w->w - 2 * PAD, SHOWN - 2 * PAD };
+	struct rect r = { 1, 1, w->w - 2, SHOWN - 9 };
 	int size = 28, tw = text_width(c->line.text, size, 0);
 	struct rect all;
 
-	gradient(s, (struct rect){ 0, 0, s->w, s->h }, theme.panel_top,
-	    theme.panel_bottom);
-	round_fill(s, r, bend(6), bend(6), theme.field, theme.field);
-	round_line(s, r, bend(6), bend(6), 1, theme.line);
+	plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
+	pane_draw(s, r);
 	while (tw > r.w - 24 && size > 13)
 		tw = text_width(c->line.text, --size, 0);
 	all = surface_clip(s, r);
 	text(s, r.x + r.w - 12 - text_width(c->before, 13, 0), r.y + 22,
-	    c->before, 13, 0, theme.soft);
+	    c->before, 13, 0, theme.pane_soft);
 	text(s, r.x + r.w - 12 - tw, r.y + 60, c->line.text, size, 0,
-	    theme.ink);
+	    theme.pane_ink);
 	if (c->line.text[0] == '\0')
 		text(s, r.x + r.w - 12 - text_width("0", 28, 0), r.y + 60, "0",
-		    28, 0, theme.soft);
+		    28, 0, theme.pane_soft);
 	s->clip = all;
 	calculator_do(w, s, NULL);
 }
@@ -331,11 +330,11 @@ calculator_open(void)
 
 	if (c == NULL)
 		return;
-	w = window_new(&calculator_app, c, "Calculator", 330, 340);
+	w = window_new(&calculator_app, c, "Calculator", 276, 290);
 	if (w == NULL) {
 		free(c);
 		return;
 	}
-	w->min_w = 280;
-	w->min_h = 280;
+	w->min_w = 250;
+	w->min_h = 250;
 }

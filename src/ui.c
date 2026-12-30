@@ -160,8 +160,9 @@ field_draw(struct surface *s, struct rect r, const struct field *f,
 	int shift = field_shift(f, r), x = r.x + 9;
 
 	round_fill(s, r, round, round, theme.field, theme.field);
-	round_line(s, r, round, round, active ? 2 : 1, active ? theme.accent :
-	    theme.line);
+	sunken(s, r, round, theme.rim, theme.lip, theme.dark ? 0x60 : 0x30);
+	if (active)
+		round_line(s, r, round, round, 2, theme.accent);
 	surface_clip(s, (struct rect){ r.x + 4, r.y, r.w - 8, r.h });
 	if (f->text[0] == '\0' && hint != NULL)
 		text(s, x + 2, y, hint, 14, 0, theme.soft);
@@ -248,20 +249,32 @@ scroll_thumb(const struct scroll *c, struct rect track)
 	h = (int)((int64_t)track.h * c->view / c->all);
 	h = h < 30 ? 30 : h;
 	y = (int)((track.h - h) * c->at / (c->all - c->view));
-	return (struct rect){ track.x + 2, track.y + y + 2, track.w - 4,
-	    h - 4 };
+	return (struct rect){ track.x, track.y + y + 2, track.w, h - 4 };
 }
 
 void
 scroll_draw(struct surface *s, const struct scroll *c, struct rect track)
 {
 	struct rect r = scroll_thumb(c, track);
-	uint32_t color = c->dragging ? theme.accent : mix(theme.paper,
-	    theme.soft, 55, 100);
+	int i;
 
-	if (!rect_empty(r))
-		round_fill(s, r, bend(r.w / 2.0f), bend(r.w / 2.0f), color,
-		    color);
+	if (rect_empty(r))
+		return;
+	fill(s, (struct rect){ track.x - 1, track.y - 1, track.w + 2, track.h +
+	    2 }, theme.trough);
+	fill(s, (struct rect){ track.x - 1, track.y - 1, 1, track.h + 2 },
+	    theme.groove);
+	raised(s, r, bend(r.w / 2.0f), c->dragging ? theme.accent_top :
+	    theme.button_top, c->dragging ? theme.accent :
+	    theme.button_bottom, c->dragging ? theme.accent_edge :
+	    theme.button_edge, 0, false);
+	for (i = -1; i < 2 && r.h > 24; i++) {
+		int y = r.y + r.h / 2 + i * 3;
+
+		fill(s, (struct rect){ r.x + 3, y, r.w - 6, 1 }, 0x60000000);
+		fill(s, (struct rect){ r.x + 3, y + 1, r.w - 6, 1 },
+		    0x60ffffff);
+	}
 }
 
 bool
@@ -291,7 +304,7 @@ scroll_mouse(struct window *w, struct scroll *c, struct rect track,
 
 /* ---- Controls ---- */
 
-enum { ROW = 40, CONTROL = 28 };
+enum { ROW = 34, CONTROL = 24 };
 
 void
 ui_begin(struct ui *u, struct surface *s, const struct mouse *m, int x, int y,
@@ -342,43 +355,45 @@ void
 ui_heading(struct ui *u, const char *title)
 {
 	if (u->next > 0)
-		u->y += 10;
+		u->y += 8;
 	if (u->s != NULL) {
-		text(u->s, u->x, u->y + 22, title, 17, TEXT_BOLD, theme.ink);
-		fill(u->s, (struct rect){ u->x, u->y + 32, u->width, 1 },
-		    theme.line);
+		int end = steel_text(u->s, u->x, u->y + 17, title, 14,
+		    TEXT_BOLD, theme.ink);
+
+		groove_draw(u->s, end + 10, u->y + 12, u->x + u->width - end -
+		    10);
 	}
-	u->y += 40;
+	u->y += 27;
 }
 
 void
 ui_label(struct ui *u, const char *label, int h)
 {
 	if (u->s != NULL)
-		text_fit(u->s, u->x, u->y + h / 2 + 5, u->width, label, 14, 0,
+		steel_text(u->s, u->x, u->y + h / 2 + 5, label, 14, 0,
 		    theme.ink);
 }
 
 bool
 ui_switch(struct ui *u, const char *label, int *value)
 {
-	struct rect r = { u->x + u->width - 48, u->y + 8, 46, 24 };
+	struct rect r = { u->x + u->width - 46, u->y + 6, 46, 22 };
 	int state = ui_touch(u, (struct rect){ u->x, u->y, u->width, ROW });
 
 	if (state & UI_CLICK)
 		*value = !*value;
 	if (u->s != NULL) {
-		uint32_t top = *value ? theme.accent_top : theme.dark ?
-		    0xff3b444e : 0xffb4bbc2;
-		uint32_t low = *value ? theme.accent_bottom : theme.dark ?
-		    0xff4a545f : 0xffd2d7dc;
+		float round = bend(11);
 
 		ui_label(u, label, ROW);
-		round_fill(u->s, r, bend(12), bend(12), top, low);
-		round_line(u->s, r, bend(12), bend(12), 1, *value ?
-		    theme.accent_edge : theme.button_edge);
-		glass_draw(u->s, r.x + (*value ? 34 : 12), r.y + 12, 9.5f,
-		    state & UI_HOT ? 0xffa9b2bb : 0xff98a1aa, 0xffffffff);
+		round_fill(u->s, r, round, round, *value ? theme.accent_bottom :
+		    theme.trough, *value ? theme.accent_top : theme.trough);
+		sunken(u->s, r, round, *value ? theme.accent_edge : theme.rim,
+		    theme.lip, 0x50);
+		raised(u->s, (struct rect){ r.x + (*value ? 23 : 0), r.y, 23,
+		    22 }, round, theme.button_top, state & UI_HOT ?
+		    theme.button_over : theme.button_bottom,
+		    theme.button_edge, 0, false);
 	}
 	u->y += ROW;
 	return state & UI_CLICK;
@@ -393,15 +408,11 @@ ui_choice(struct ui *u, const char *label, const char *const *options, int n,
 
 	for (i = 0; i < n; i++)
 		all += wide[i] = text_width(options[i], 14, 0) + 24;
-	x = u->x + u->width - all - 2;
-	r = (struct rect){ x, u->y + 6, all, CONTROL };
+	x = u->x + u->width - all;
+	r = (struct rect){ x, u->y + 5, all, CONTROL };
 	if (u->s != NULL) {
-		int round = (int)bend(7);
-
 		ui_label(u, label, ROW);
-		round_fill(u->s, r, round, round, theme.button_top,
-		    theme.button_bottom);
-		round_line(u->s, r, round, round, 1, theme.button_edge);
+		raised_draw(u->s, r, bend(7), 0, BUTTON_PLAIN);
 	}
 	for (i = 0; i < n; i++) {
 		struct rect part = { x, r.y, wide[i], r.h };
@@ -411,15 +422,25 @@ ui_choice(struct ui *u, const char *label, const char *const *options, int n,
 			*value = i;
 		if (u->s != NULL) {
 			bool on = *value == i;
-			struct rect in = { part.x + 2, part.y + 2, part.w - 4,
-			    part.h - 4 };
 
-			if (on)
-				accent_fill(u->s, in, false);
-			else if (state & UI_HOT)
-				round_fill(u->s, in, bend(5), bend(5),
-				    theme.hover, theme.hover);
-			text(u->s, x + 12, r.y + 19, options[i], 14, 0, on ?
+			/* The one that's chosen is pressed in. */
+			if (on) {
+				accent_fill(u->s, part, false);
+				sunken(u->s, part, settings.shape ==
+				    SHAPE_SQUARE ? 0 : small_corner(part, 6),
+				    theme.accent_edge, 0, 0x50);
+			} else {
+				if (state & UI_HOT)
+					fill(u->s, (struct rect){ x + 1, r.y +
+					    1, wide[i] - 2, r.h - 2 },
+					    0x40000000 | (theme.accent &
+					    0xffffff));
+				if (i + 1 < n && *value != i + 1)
+					fill(u->s, (struct rect){ x + wide[i] -
+					    1, r.y + 1, 1, r.h - 2 },
+					    theme.groove);
+			}
+			text(u->s, x + 12, r.y + 17, options[i], 14, 0, on ?
 			    0xffffffff : theme.ink);
 		}
 		x += wide[i];
@@ -432,7 +453,7 @@ bool
 ui_slider(struct ui *u, const char *label, int least, int most, int step,
     const char *unit, int *value)
 {
-	struct rect r = { u->x + u->width - 200, u->y + 8, 196, 24 };
+	struct rect r = { u->x + u->width - 196, u->y + 5, 196, 24 };
 	int state = ui_touch(u, r), was = *value, x;
 	char buf[32];
 
@@ -449,17 +470,19 @@ ui_slider(struct ui *u, const char *label, int least, int most, int step,
 
 		ui_label(u, label, ROW);
 		x = r.x + 9 + (r.w - 18) * (*value - least) / (most - least);
-		round_fill(u->s, track, bend(3), bend(3), theme.line,
-		    theme.line);
-		track.w = x - r.x;
-		round_fill(u->s, track, bend(3), bend(3), theme.accent_top,
+		round_fill(u->s, track, bend(3), bend(3), theme.trough,
+		    theme.trough);
+		round_fill(u->s, (struct rect){ track.x, track.y, x - r.x,
+		    track.h }, bend(3), bend(3), theme.accent_top,
 		    theme.accent_bottom);
-		glass_draw(u->s, x, r.y + 12, 9.5f, state & (UI_HOT |
-		    UI_DOWN) ? theme.accent_bottom : 0xff8b949d, 0xffffffff);
+		sunken(u->s, track, bend(3), theme.rim, theme.lip, 0x40);
+		raised_draw(u->s, (struct rect){ x - 7, r.y + 2, 14, 20 },
+		    bend(7), state & (UI_HOT | UI_DOWN) ? UI_HOT : 0,
+		    BUTTON_PLAIN);
 		if (unit != NULL) {
 			snprintf(buf, sizeof(buf), "%d%s", *value, unit);
-			text(u->s, r.x - 14 - text_width(buf, 13, 0), r.y + 17,
-			    buf, 13, 0, theme.soft);
+			steel_text(u->s, r.x - 14 - text_width(buf, 13, 0),
+			    r.y + 17, buf, 13, 0, theme.soft);
 		}
 	}
 	u->y += ROW;
@@ -467,11 +490,11 @@ ui_slider(struct ui *u, const char *label, int least, int most, int step,
 }
 
 bool
-ui_button(struct ui *u, struct rect r, const char *label, bool main)
+ui_button(struct ui *u, struct rect r, const char *label, int kind)
 {
 	int state = ui_touch(u, r);
 
 	if (u->s != NULL)
-		button_draw(u->s, r, label, state & (UI_HOT | UI_DOWN), main);
+		button_draw(u->s, r, label, state & UI_HOT ? state : 0, kind);
 	return state & UI_CLICK;
 }

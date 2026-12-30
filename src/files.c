@@ -2,6 +2,7 @@
 /* The file browser. Nothing it does deletes anything for good, other than
  * emptying the trash. */
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 
 #include <dirent.h>
@@ -21,7 +22,8 @@
 #include "look.h"
 #include "programs.h"
 
-enum { HEAD = 40, FOOT = 46, NAMES = 24, ROW = 26, SIDE = 148, CELL_W = 126, CELL_H = 116,
+enum { HEAD = 34, FOOT = 40, STATUS = 20, NAMES = 21, ROW = 22, SIDE = 150,
+	PLACE = 25, CELL_W = 126, CELL_H = 116,
 	THUMB_W = 104, THUMB_H = 72 };
 
 struct entry {
@@ -49,6 +51,7 @@ struct files {
 	struct field name;	/* what to save it as */
 	struct timespec changed;	/* the folder, when it was read */
 	int64_t look_at;		/* when to look at it again */
+	off_t room;		/* that's left on the disk, or -1 */
 	int job;		/* what cp or mv has to say, or -1 */
 	char said[256];
 	size_t nsaid;
@@ -111,7 +114,8 @@ measure(struct window *w)
 	if (f->n > 0) {
 		struct rect last = item_rect(w, f->n - 1);
 
-		all = last.y + last.h - v.y + (int)f->scroll.at + 6;
+		all = last.y + last.h - v.y + (int)f->scroll.at +
+		    (settings.files_grid ? 6 : 0);
 	}
 	scroll_size(&f->scroll, all, v.h);
 }
@@ -135,6 +139,7 @@ load(struct window *w, const char *select, bool again)
 	struct entry *old = f->entries;
 	int nold = f->n, room = 0, i, k;
 	char was[NAME_MAX + 1] = "";
+	struct statvfs disk;
 	struct dirent *d;
 	struct stat st;
 	DIR *dir;
@@ -154,6 +159,8 @@ load(struct window *w, const char *select, bool again)
 		window_title(w, in_trash(f) ? "Trash" : strcmp(f->path,
 		    home_folder()) == 0 ? "Home" : base_name(f->path));
 	window_dirty(w);
+	f->room = statvfs(f->path, &disk) == 0 ? (off_t)disk.f_bavail *
+	    (off_t)disk.f_frsize : -1;
 	f->changed = (struct timespec){ 0 };
 	if (stat(f->path, &st) == 0)
 		f->changed = st.st_mtim;
@@ -1214,20 +1221,36 @@ place_path(int i, char *path)
 }
 
 static int
+side_of(int width)
+{
+	return width >= 500 ? SIDE : 0;
+}
+
+static int
 side(struct window *w)
 {
-	return w->w >= 560 ? SIDE : 0;
+	return side_of(w->w);
+}
+
+/* What the list is set into, with the names of its columns */
+static struct rect
+well(struct window *w)
+{
+	int x = side(w), low = ((struct files *)w->data)->picking ? FOOT :
+	    STATUS;
+
+	return (struct rect){ x, HEAD, w->w - x, w->h - HEAD - low };
 }
 
 /* Where the files are. */
 static struct rect
 view(struct window *w)
 {
-	int x = side(w), y = HEAD + (settings.files_grid ? 0 : NAMES);
+	struct rect r = well(w);
+	int names = settings.files_grid ? 0 : NAMES;
 
-	if (((struct files *)w->data)->picking)
-		return (struct rect){ x, y, w->w - x, w->h - y - FOOT };
-	return (struct rect){ x, y, w->w - x, w->h - y };
+	return (struct rect){ r.x + 1, r.y + 1 + names, r.w - 2, r.h - 2 -
+	    names };
 }
 
 static int
@@ -1245,8 +1268,7 @@ item_rect(struct window *w, int i)
 	int off = (int)((struct files *)w->data)->scroll.at, n = columns(w);
 
 	if (!settings.files_grid)
-		return (struct rect){ v.x + 4, v.y + 3 + i * ROW - off,
-		    v.w - 18, ROW };
+		return (struct rect){ v.x, v.y + i * ROW - off, v.w, ROW };
 	return (struct rect){ v.x + 6 + i % n * CELL_W, v.y + 6 + i / n *
 	    CELL_H - off, CELL_W - 4, CELL_H - 4 };
 }
@@ -1258,10 +1280,10 @@ item_find(struct window *w, int x, int y)
 	struct rect v = view(w);
 	int i, off = (int)f->scroll.at;
 
-	if (!rect_has(v, x, y) || x >= w->w - 12)
+	if (!rect_has(v, x, y) || x >= v.x + v.w - 12)
 		return -1;
 	i = settings.files_grid ? (y - v.y - 6 + off) / CELL_H * columns(w) :
-	    (y - v.y - 3 + off) / ROW;
+	    (y - v.y + off) / ROW;
 	for (i = i < 0 ? 0 : i; i < f->n; i++) {
 		struct rect r = item_rect(w, i);
 
@@ -1277,26 +1299,26 @@ static struct rect
 head_button(struct window *w, int i)	/* 1 up, 2 home, 3 path, 4 view */
 {
 	if (i == 3)
-		return (struct rect){ 88, 6, w->w - 88 - 50, 28 };
-	return (struct rect){ i == 4 ? w->w - 42 : 8 + (i - 1) * 38, 6, 34,
-	    27 };
+		return (struct rect){ 72, 2, w->w - 72 - 40, 26 };
+	return (struct rect){ i == 4 ? w->w - 35 : 1 + (i - 1) * 34, 2, 34,
+	    26 };
 }
 
 /* At the bottom, when a file is picked: 5 cancel, 6 open or save, 7 name */
 static struct rect
 foot_button(struct window *w, int i)
 {
-	int y = w->h - FOOT + 8;
+	int y = w->h - FOOT + 9;
 
 	if (i == 7)
-		return (struct rect){ 12, y, w->w - 220, 30 };
-	return (struct rect){ w->w - (i == 5 ? 196 : 100), y, 88, 30 };
+		return (struct rect){ 1, y, w->w - 192, 28 };
+	return (struct rect){ w->w - (i == 5 ? 181 : 89), y, 88, 28 };
 }
 
 static struct rect
 place_rect(int i)
 {
-	return (struct rect){ 6, HEAD + 8 + i * 32, SIDE - 12, 30 };
+	return (struct rect){ 1, HEAD + 1 + i * PLACE, SIDE - 7, PLACE };
 }
 
 static struct rect
@@ -1304,7 +1326,7 @@ files_track(struct window *w)
 {
 	struct rect v = view(w);
 
-	return (struct rect){ w->w - 12, v.y + 1, 10, v.h - 2 };
+	return (struct rect){ v.x + v.w - 10, v.y + 1, 10, v.h - 2 };
 }
 
 static void
@@ -1328,8 +1350,8 @@ row_paint(struct surface *s, struct files *f, int i, struct rect r)
 	struct entry *e = &f->entries[i];
 	uint32_t ink = e->on ? 0xffffffff : theme.ink;
 	uint32_t soft = e->on ? 0xd0ffffff : theme.soft;
-	bool wide = r.w >= 420;
-	int size_x = r.x + r.w - 226, time_x = r.x + r.w - 140;
+	bool wide = r.w - 12 >= 420;
+	int size_x = r.x + r.w - 238, time_x = r.x + r.w - 152;
 	char buf[64];
 	struct tm tm;
 
@@ -1338,22 +1360,22 @@ row_paint(struct surface *s, struct files *f, int i, struct rect r)
 	else if (i == f->hover || i % 2 == 1) {
 		uint32_t c = i == f->hover ? theme.hover : theme.paper_other;
 
-		round_fill(s, r, bend(5), bend(5), c, c);
+		fill(s, r, c);
 	}
-	icon_draw(s, e->icon, r.x + 8, r.y + 3, 20);
-	text_fit(s, r.x + 36, r.y + 18, (wide ? size_x - 16 : r.x + r.w - 8) -
-	    r.x - 36, e->name, 14, 0, ink);
+	icon_draw(s, e->icon, r.x + 8, r.y + 2, 18);
+	text_fit(s, r.x + 34, r.y + 16, (wide ? size_x - 16 : r.x + r.w - 8) -
+	    r.x - 34, e->name, 14, 0, ink);
 	if (!wide)
 		return;
 	if (e->folder)
 		snprintf(buf, sizeof(buf), "\xe2\x80\x93");
 	else
 		size_text(buf, sizeof(buf), e->size);
-	text(s, time_x - 22 - text_width(buf, 13, 0), r.y + 18, buf, 13, 0,
+	text(s, time_x - 22 - text_width(buf, 13, 0), r.y + 16, buf, 13, 0,
 	    soft);
 	if (localtime_r(&e->time, &tm) != NULL && strftime(buf, sizeof(buf),
 	    "%d %b %Y  %H:%M", &tm) > 0)
-		text(s, time_x, r.y + 18, buf, 13, 0, soft);
+		text(s, time_x, r.y + 16, buf, 13, 0, soft);
 }
 
 static void
@@ -1387,57 +1409,79 @@ head_paint(struct window *w, struct surface *s)
 	struct files *f = w->data;
 	int i;
 
-	steel(s, (struct rect){ 0, 0, s->w, HEAD }, theme.dark ? 0xff39424c :
-	    0xffe8ebee, theme.dark ? 0xff2b323a : 0xffd0d5da, 3);
-	fill(s, (struct rect){ 0, HEAD - 1, s->w, 1 }, theme.line);
+	plate_draw(s, (struct rect){ 0, 0, s->w, HEAD });
 	for (i = 1; i <= 4; i++) {
 		struct rect r = head_button(w, i);
-		uint32_t c = theme.accent;
+		uint32_t c = theme.mark;
 		int x = r.x, k;
 
 		if (i == 3)
 			continue;
-		button_draw(s, r, "", f->over == i, false);
+		button_draw(s, r, "", f->over == i, BUTTON_PLAIN);
 		if (i == 1) {
-			line(s, x + 17, 13, x + 17, 25, 2, c);
-			line(s, x + 12, 18, x + 17, 13, 2, c);
-			line(s, x + 22, 18, x + 17, 13, 2, c);
+			line(s, x + 17, 8, x + 17, 20, 2, c);
+			line(s, x + 12, 13, x + 17, 8, 2, c);
+			line(s, x + 22, 13, x + 17, 8, 2, c);
 		} else if (i == 2) {
-			struct point2 roof[] = { { x + 17, 11.5f }, { x + 26,
-			    19.5f }, { x + 8, 19.5f } };
+			struct point2 roof[] = { { x + 17, 6.5f }, { x + 26,
+			    14.5f }, { x + 8, 14.5f } };
 
 			polygon(s, roof, 3, c);
-			fill(s, (struct rect){ x + 11, 19, 5, 7 }, c);
-			fill(s, (struct rect){ x + 18, 19, 5, 7 }, c);
-			fill(s, (struct rect){ x + 16, 19, 2, 3 }, c);
+			fill(s, (struct rect){ x + 11, 14, 5, 7 }, c);
+			fill(s, (struct rect){ x + 18, 14, 5, 7 }, c);
+			fill(s, (struct rect){ x + 16, 14, 2, 3 }, c);
 		} else if (settings.files_grid)
 			for (k = 0; k < 3; k++)
-				fill(s, (struct rect){ x + 9, 13 + k * 5, 16,
+				fill(s, (struct rect){ x + 9, 8 + k * 5, 16,
 				    2 }, c);
 		else
 			for (k = 0; k < 4; k++)
 				fill(s, (struct rect){ x + 10 + k % 2 * 8,
-				    12 + k / 2 * 8, 6, 6 }, c);
+				    8 + k / 2 * 8, 6, 6 }, c);
 	}
 	if (!f->typing)
 		field_set(&f->typed, in_trash(f) ? "Trash" : short_path(f->path));
 	field_draw(s, head_button(w, 3), &f->typed, NULL, f->typing);
 }
 
+/* What there is, or how much of it is selected; and what still fits */
+static void
+status_paint(struct files *f, struct surface *s)
+{
+	int n = selected(f), i, y = s->h - 4;
+	off_t all = 0;
+	char buf[96], size[32];
+
+	for (i = 0; i < f->n; i++)
+		if (!f->entries[i].folder && (n == 0 || f->entries[i].on))
+			all += f->entries[i].size;
+	size_text(size, sizeof(size), all);
+	snprintf(buf, sizeof(buf), n > 0 ? "%d selected, %s" : f->n == 1 ?
+	    "%d thing, %s" : "%d things, %s", n > 0 ? n : f->n, size);
+	steel_text(s, side_of(s->w) + 4, y, buf, 13, 0, theme.soft);
+	if (f->room < 0)
+		return;
+	size_text(size, sizeof(size), f->room);
+	snprintf(buf, sizeof(buf), "%s free", size);
+	steel_text(s, s->w - 4 - text_width(buf, 13, 0), y, buf, 13, 0,
+	    theme.soft);
+}
+
 static void
 files_paint(struct window *w, struct surface *s)
 {
 	struct files *f = w->data;
-	struct rect v = view(w), all = { 0, 0, s->w, s->h };
+	struct rect v = view(w), in = well(w), all;
 	int i;
 
-	fill(s, all, theme.paper);
+	plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
+	fill(s, in, theme.paper);
 	all = surface_clip(s, v);
 	i = item_find(w, v.x + 10, v.y + 8);
 	for (i = i < 0 ? 0 : i; i < f->n; i++) {
 		struct rect r = item_rect(w, i);
 
-		if (r.y >= s->h)
+		if (r.y >= v.y + v.h)
 			break;
 		if (r.y + r.h <= v.y)
 			continue;
@@ -1446,9 +1490,18 @@ files_paint(struct window *w, struct surface *s)
 		else
 			row_paint(s, f, i, r);
 	}
+	/* The rows go on where there are no more files. */
+	for (i = f->n; !settings.files_grid && f->n > 0; i++) {
+		struct rect r = item_rect(w, i);
+
+		if (r.y >= v.y + v.h)
+			break;
+		if (i % 2 == 1)
+			fill(s, r, theme.paper_other);
+	}
 	s->clip = all;
 	if (f->error[0] != '\0' || f->n == 0)
-		text_fit(s, v.x + 20, v.y + 40, v.w - 40, f->error[0] != '\0' ?
+		text_fit(s, v.x + 16, v.y + 30, v.w - 32, f->error[0] != '\0' ?
 		    f->error : f->picking ? f->pick.endings == NULL ?
 		    "There are no pictures here" : f->pick.save ?
 		    "There are no files like this here yet" :
@@ -1458,26 +1511,36 @@ files_paint(struct window *w, struct surface *s)
 	if (!settings.files_grid) {
 		static const char *const names[] = { "Name", "Size",
 		    "Changed" };
-		int right = s->w - 14, at[3] = { v.x + 40, right - 162 -
+		int right = v.x + v.w - 12, at[3] = { v.x + 34, right - 162 -
 		    text_width("Size", 12, TEXT_BOLD), right - 140 };
 
-		gradient(s, (struct rect){ v.x, HEAD, v.w, NAMES },
-		    theme.panel_top, theme.panel_bottom);
-		fill(s, (struct rect){ v.x, v.y - 1, v.w, 1 }, theme.line);
-		for (i = 0; i < (v.w - 18 >= 420 ? 3 : 1); i++) {
-			bool on = settings.files_sort == i;
+		header_draw(s, (struct rect){ v.x, v.y - NAMES, v.w, NAMES });
+		for (i = 0; i < (v.w - 12 >= 420 ? 3 : 1); i++) {
+			bool on = settings.files_sort == i, up =
+			    settings.files_reverse;
+			int x = at[i], y = v.y - 6;
 
-			text(s, at[i], HEAD + 16, names[i], 12, TEXT_BOLD, on ?
-			    theme.ink : theme.soft);
+			text(s, x, y + 1, names[i], 12, TEXT_BOLD, theme.lip);
+			x = text(s, x, y, names[i], 12, TEXT_BOLD, on ?
+			    theme.ink : theme.soft) + 5;
+			if (on) {
+				struct point2 way[] = { { x, up ? y - 2 : y -
+				    7 }, { x + 7, up ? y - 2 : y - 7 },
+				    { x + 3.5f, up ? y - 7 : y - 2 } };
+
+				polygon(s, way, 3, theme.mark);
+			}
+			if (i > 0)
+				fill(s, (struct rect){ at[i] - 12, v.y - NAMES +
+				    3, 1, NAMES - 7 }, theme.groove);
 		}
 	}
+	well_draw(s, in);
 	if (side(w) > 0) {
+		struct rect list = { 0, HEAD, SIDE - 5, in.h };
 		char path[PATH_MAX];
 
-		gradient(s, (struct rect){ 0, HEAD, SIDE, s->h - HEAD },
-		    theme.panel_top, theme.panel_bottom);
-		fill(s, (struct rect){ SIDE - 1, HEAD, 1, s->h - HEAD },
-		    theme.line);
+		fill(s, list, theme.paper);
 		for (i = 0; i < PLACES; i++) {
 			struct rect r = place_rect(i);
 			bool on = place_path(i, path) && strcmp(path,
@@ -1486,27 +1549,23 @@ files_paint(struct window *w, struct surface *s)
 			if (on)
 				accent_fill(s, r, false);
 			else if (f->over == 10 + i)
-				round_fill(s, r, bend(5), bend(5), theme.hover,
-				    theme.hover);
-			icon_draw(s, places[i].icon, r.x + 8, r.y + 5, 20);
-			text(s, r.x + 38, r.y + 20, places[i].name, 14, 0, on ?
+				fill(s, r, theme.hover);
+			icon_draw(s, places[i].icon, r.x + 8, r.y + 4, 18);
+			text(s, r.x + 34, r.y + 18, places[i].name, 14, 0, on ?
 			    0xffffffff : theme.ink);
 		}
+		well_draw(s, list);
 	}
 	if (f->picking) {
-		int y = s->h - FOOT;
-
-		gradient(s, (struct rect){ 0, y, s->w, FOOT },
-		    theme.panel_top, theme.panel_bottom);
-		fill(s, (struct rect){ 0, y, s->w, 1 }, theme.line);
 		if (f->pick.save)
 			field_draw(s, foot_button(w, 7), &f->name, "Name",
 			    !f->typing);
 		button_draw(s, foot_button(w, 5), "Cancel", f->over == 5,
-		    false);
+		    BUTTON_PLAIN);
 		button_draw(s, foot_button(w, 6), f->pick.save ? "Save" :
-		    "Open", f->over == 6, true);
-	}
+		    "Open", f->over == 6, BUTTON_MAIN);
+	} else
+		status_paint(f, s);
 	head_paint(w, s);
 }
 
@@ -1814,7 +1873,7 @@ files_new(const char *title, const struct pick *pick)
 		if (pick->name != NULL)
 			field_set(&f->name, pick->name);
 	}
-	w = window_new(&files_app, f, title, 800, 500);
+	w = window_new(&files_app, f, title, 690, 420);
 	if (w == NULL) {
 		free(f);
 		return NULL;

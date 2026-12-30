@@ -280,7 +280,7 @@ glass_draw(struct surface *s, float cx, float cy, float radius, uint32_t dark,
 }
 
 /* The same for the small things inside a window. */
-static float
+float
 small_corner(struct rect r, float most)
 {
 	float round = settings.shape == SHAPE_ROUNDER ? r.h / 2.0f :
@@ -292,11 +292,78 @@ small_corner(struct rect r, float most)
 void
 accent_fill(struct surface *s, struct rect r, bool hover)
 {
-	float round = small_corner(r, 6);
+	float round = settings.shape == SHAPE_SQUARE ? 0 : small_corner(r, 6);
 
 	round_fill(s, r, round, round, hover ? mix(theme.accent_top,
 	    0xffffffff, 14, 100) : theme.accent_top, hover ? theme.accent :
 	    theme.accent_bottom);
+	/* Glass, like the planet of the logo */
+	round_fill(s, (struct rect){ r.x, r.y, r.w, r.h / 2 }, round, 0,
+	    0x48ffffff, 0x18ffffff);
+	fill(s, (struct rect){ r.x + (int)round, r.y + r.h - 1, r.w - 2 *
+	    (int)round, 1 }, 0x40000000);
+}
+
+void
+raised_draw(struct surface *s, struct rect r, float round, int state,
+    enum button kind)
+{
+	uint32_t top = theme.button_top, bottom = state & UI_HOT ?
+	    theme.button_over : theme.button_bottom;
+
+	if (kind == BUTTON_MAIN) {
+		top = mix(theme.accent, 0xffffffff, state & UI_HOT ? 58 : 46,
+		    100);
+		bottom = state & UI_HOT ? theme.accent_top : theme.accent;
+	} else if (kind == BUTTON_DARK) {
+		top = mix(top, 0xff39434d, theme.dark ? 45 : 32, 100);
+		bottom = mix(bottom, 0xff39434d, theme.dark ? 45 : 32, 100);
+	}
+	raised(s, r, round, top, bottom, kind == BUTTON_MAIN ?
+	    theme.accent_edge : theme.button_edge, theme.lip, state &
+	    UI_DOWN);
+}
+
+void
+plate_draw(struct surface *s, struct rect r)
+{
+	steel(s, r, theme.steel, theme.steel, 3);
+}
+
+void
+well_draw(struct surface *s, struct rect r)
+{
+	sunken(s, r, bend(3), theme.rim, theme.lip, theme.dark ? 0x70 : 0x38);
+}
+
+void
+pane_draw(struct surface *s, struct rect r)
+{
+	pane(s, r, bend(4), theme.pane_top, theme.pane_bottom, theme.lip);
+}
+
+void
+groove_draw(struct surface *s, int x, int y, int w)
+{
+	fill(s, (struct rect){ x, y, w, 1 }, theme.groove);
+	fill(s, (struct rect){ x, y + 1, w, 1 }, theme.lip);
+}
+
+int
+steel_text(struct surface *s, int x, int y, const char *str, int size,
+    int style, uint32_t color)
+{
+	text(s, x, theme.dark ? y - 1 : y + 1, str, size, style, theme.dark ?
+	    0x90000000 : 0x90ffffff);
+	return text(s, x, y, str, size, style, color);
+}
+
+void
+header_draw(struct surface *s, struct rect r)
+{
+	gradient(s, r, mix(theme.button_top, theme.steel, 25, 100),
+	    mix(theme.button_bottom, theme.steel, 25, 100));
+	fill(s, (struct rect){ r.x, r.y + r.h - 1, r.w, 1 }, theme.groove);
 }
 
 /* An app without a picture gets its first letter. */
@@ -336,32 +403,20 @@ window_icon(struct surface *s, const struct window *w, int x, int y, int size)
 }
 
 void
-button_draw(struct surface *s, struct rect r, const char *label, bool hover,
-    bool main)
+button_draw(struct surface *s, struct rect r, const char *label, int state,
+    enum button kind)
 {
-	float round = small_corner(r, 7);
-	int w = text_width(label, 14, main ? TEXT_BOLD : TEXT_PLAIN);
-	int y = r.y + (r.h + 10) / 2;
+	int style = kind == BUTTON_MAIN ? TEXT_BOLD : TEXT_PLAIN;
+	int x = r.x + (r.w - text_width(label, 14, style)) / 2;
+	int y = r.y + (r.h + 10) / 2 + (state & UI_DOWN ? 1 : 0);
 
-	if (main) {
-		accent_fill(s, r, hover);
-		fill(s, (struct rect){ r.x + (int)round, r.y + 1, r.w - 2 *
-		    (int)round, 1 }, 0x60ffffff);
-		round_line(s, r, round, round, 1, theme.accent_edge);
-		text(s, r.x + (r.w - w) / 2, y + 1, label, 14, TEXT_BOLD,
-		    0x50000000);
-		text(s, r.x + (r.w - w) / 2, y, label, 14, TEXT_BOLD,
-		    0xffffffff);
-	} else {
-		round_fill(s, r, round, round, theme.button_top, hover ?
-		    theme.button_over : theme.button_bottom);
-		if (theme.dark)
-			fill(s, (struct rect){ r.x + (int)round, r.y + 1,
-			    r.w - 2 * (int)round, 1 }, 0x28ffffff);
-		round_line(s, r, round, round, 1, theme.button_edge);
-		text(s, r.x + (r.w - w) / 2, y, label, 14, TEXT_PLAIN,
-		    theme.ink);
-	}
+	raised_draw(s, r, small_corner(r, 7), state, kind);
+	if (kind == BUTTON_MAIN)
+		text(s, x, y - 1, label, 14, style, 0x60000000);
+	else if (!theme.dark)
+		text(s, x, y + 1, label, 14, style, 0x80ffffff);
+	text(s, x, y, label, 14, style, kind == BUTTON_MAIN ? 0xffffffff :
+	    theme.ink);
 }
 
 /* The pointers are drawn with their hot spot at 12, 12. */

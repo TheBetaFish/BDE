@@ -112,6 +112,8 @@ void window_dirty_part(struct window *w, struct rect r);
 void window_title(struct window *w, const char *title);
 bool window_focused(struct window *w);
 void window_show(struct window *w);	/* bring it to the front */
+void window_center(struct window *w);	/* over the one used before it */
+void window_fit(struct window *w, int width, int height);	/* a new size */
 void window_tick(struct window *w, int ms);
 void windows_redraw(void);		/* all of them, frames too */
 

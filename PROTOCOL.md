@@ -138,8 +138,8 @@ but the first and the last are `0xAARRGGBB`:
 7. lines
 8. what the mouse is over
 9. fields to type in
-10. panels at the top
-11. panels at the bottom
+10. the steel of a window at the top
+11. the steel of a window at the bottom
 12. buttons at the top
 13. buttons at the bottom
 14. the edge of buttons

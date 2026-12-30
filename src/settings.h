@@ -30,12 +30,15 @@ extern struct settings settings;
 
 struct theme {
 	bool dark;
+	uint32_t mark;			/* signs in that color, on steel */
 	uint32_t accent, accent_top, accent_bottom, accent_edge;
 	uint32_t paper, paper_other, ink, soft, line, hover, field;
-	uint32_t panel_top, panel_bottom;
+	uint32_t steel;			/* what windows are made of */
+	uint32_t rim, lip, groove;	/* of what's set into it */
+	uint32_t trough;		/* what something slides in */
+	uint32_t pane_top, pane_bottom, pane_ink, pane_soft;
 	uint32_t button_top, button_bottom, button_over, button_edge;
-	uint32_t title_top, title_bottom, title_ink, shine;
-	uint32_t dim_top, dim_bottom, dim_ink;
+	uint32_t title_top, title_ink, dim_top, dim_ink, shine;
 	uint32_t frame, frame_dim;
 	uint32_t bar_top, bar_bottom;
 };

@@ -18,7 +18,7 @@
 
 #include "look.h"
 
-enum { GRAPHS = 132, NAMES = 24, ROW = 24, SAMPLES = 90, EVERY = 1500 };
+enum { GRAPHS = 128, NAMES = 21, ROW = 22, SAMPLES = 90, EVERY = 1500 };
 
 struct process {
 	int pid;
@@ -259,14 +259,14 @@ look(struct window *w)
 static struct rect
 rows_rect(struct window *w)
 {
-	return (struct rect){ 0, GRAPHS + NAMES, w->w, w->h - GRAPHS -
-	    NAMES };
+	return (struct rect){ 1, GRAPHS + 1 + NAMES, w->w - 2, w->h - GRAPHS -
+	    NAMES - 2 };
 }
 
 static struct rect
 end_rect(struct window *w)
 {
-	return (struct rect){ w->w - 118, GRAPHS - 34, 108, 28 };
+	return (struct rect){ w->w - 109, GRAPHS - 32, 108, 25 };
 }
 
 static struct rect
@@ -274,7 +274,7 @@ monitor_track(struct window *w)
 {
 	struct rect r = rows_rect(w);
 
-	return (struct rect){ w->w - 12, r.y, 10, r.h };
+	return (struct rect){ w->w - 11, r.y + 1, 10, r.h - 2 };
 }
 
 static void
@@ -290,17 +290,17 @@ static void
 graph(struct surface *s, struct rect r, const char *name, const char *value,
     const float *v, uint32_t color)
 {
-	struct rect in = { r.x, r.y + 24, r.w, r.h - 24 };
+	struct rect in = { r.x, r.y + 20, r.w, r.h - 20 };
 	struct rect clip;
 	int i;
 
-	text(s, r.x, r.y + 15, name, 13, TEXT_BOLD, theme.ink);
-	text(s, r.x + r.w - text_width(value, 13, 0), r.y + 15, value, 13, 0,
-	    theme.soft);
-	fill(s, in, theme.field);
+	steel_text(s, r.x + 2, r.y + 14, name, 13, TEXT_BOLD, theme.ink);
+	steel_text(s, r.x + r.w - 2 - text_width(value, 13, 0), r.y + 14,
+	    value, 13, 0, theme.soft);
+	pane_draw(s, in);
 	for (i = 1; i < 4; i++)
-		fill(s, (struct rect){ in.x, in.y + in.h * i / 4, in.w, 1 },
-		    mix(theme.field, theme.line, 45, 100));
+		fill(s, (struct rect){ in.x + 1, in.y + in.h * i / 4, in.w -
+		    2, 1 }, 0x24ffffff);
 	clip = surface_clip(s, in);
 	for (i = 0; i < in.w; i++) {
 		/* Between two samples it goes in a straight line. */
@@ -311,7 +311,7 @@ graph(struct surface *s, struct rect r, const char *name, const char *value,
 		int top = in.y + in.h - 1 - (int)(y * (in.h - 4));
 
 		fill(s, (struct rect){ in.x + i, top, 1, in.y + in.h - top },
-		    0x38000000 | (color & 0xffffff));
+		    0x50000000 | (color & 0xffffff));
 	}
 	for (i = 0; i + 1 < SAMPLES; i++)
 		line(s, in.x + (float)i * in.w / (SAMPLES - 1), in.y + in.h -
@@ -319,7 +319,6 @@ graph(struct surface *s, struct rect r, const char *name, const char *value,
 		    (SAMPLES - 1), in.y + in.h - 1.5f - v[i + 1] * (in.h - 4),
 		    1.8f, color);
 	s->clip = clip;
-	round_line(s, in, 0, 0, 1, theme.line);
 }
 
 static void
@@ -327,28 +326,28 @@ monitor_paint(struct window *w, struct surface *s)
 {
 	struct monitor *m = w->data;
 	struct rect all = { 0, 0, s->w, s->h }, v = rows_rect(w);
-	int half = (s->w - 30) / 2, i, off, right = s->w - 20;
+	struct rect table = { 0, GRAPHS, s->w, s->h - GRAPHS };
+	int half = (s->w - 8) / 2, i, off, right = s->w - 14;
 	bool there = false;
 	char buf[64], more[32];
 
-	fill(s, all, theme.paper);
-	gradient(s, (struct rect){ 0, 0, s->w, GRAPHS }, theme.panel_top,
-	    theme.panel_bottom);
+	plate_draw(s, all);
+	fill(s, table, theme.paper);
 	snprintf(buf, sizeof(buf), "%.0f%%", m->cpu[SAMPLES - 1] * 100);
-	graph(s, (struct rect){ 10, 6, half, GRAPHS - 48 }, "Processor", buf,
-	    m->cpu, theme.accent);
+	graph(s, (struct rect){ 1, 0, half, GRAPHS - 38 }, "Processor", buf,
+	    m->cpu, mix(theme.accent, 0xffffffff, 45, 100));
 	bytes(buf, sizeof(buf), m->mem_used);
 	bytes(more, sizeof(more), m->mem_all);
 	snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), " of %s", more);
-	graph(s, (struct rect){ 20 + half, 6, half, GRAPHS - 48 }, "Memory",
-	    buf, m->memory, theme.dark ? 0xff4fb56a : 0xff2f8a45);
+	graph(s, (struct rect){ 7 + half, 0, half, GRAPHS - 38 }, "Memory",
+	    buf, m->memory, 0xff63d68a);
 
-	scroll_size(&m->scroll, m->n * ROW + 4, v.h);
+	scroll_size(&m->scroll, m->n * ROW, v.h);
 	off = (int)m->scroll.at;
 	all = surface_clip(s, v);
 	for (i = off / ROW; i < m->n; i++) {
 		struct process *p = &m->list[i];
-		struct rect r = { 4, v.y + 2 + i * ROW - off, s->w - 18, ROW };
+		struct rect r = { v.x, v.y + i * ROW - off, v.w, ROW };
 		bool on = p->pid == m->chosen;
 		uint32_t ink = on ? 0xffffffff : theme.ink;
 
@@ -360,41 +359,39 @@ monitor_paint(struct window *w, struct surface *s)
 			uint32_t c = i == m->hover ? theme.hover :
 			    theme.paper_other;
 
-			round_fill(s, r, bend(5), bend(5), c, c);
+			fill(s, r, c);
 		}
-		text_fit(s, 14, r.y + 17, right - 260, p->name, 14, 0, ink);
+		text_fit(s, 14, r.y + 16, right - 260, p->name, 14, 0, ink);
 		snprintf(buf, sizeof(buf), "%d", p->pid);
-		text(s, right - 180 - text_width(buf, 13, 0), r.y + 17, buf,
+		text(s, right - 180 - text_width(buf, 13, 0), r.y + 16, buf,
 		    13, 0, on ? 0xd0ffffff : theme.soft);
 		snprintf(buf, sizeof(buf), "%.1f%%", p->cpu);
-		text(s, right - 96 - text_width(buf, 13, 0), r.y + 17, buf, 13,
+		text(s, right - 96 - text_width(buf, 13, 0), r.y + 16, buf, 13,
 		    0, ink);
 		bytes(buf, sizeof(buf), p->memory);
-		text(s, right - 6 - text_width(buf, 13, 0), r.y + 17, buf, 13,
+		text(s, right - 6 - text_width(buf, 13, 0), r.y + 16, buf, 13,
 		    0, ink);
 	}
 	s->clip = all;
 	scroll_draw(s, &m->scroll, monitor_track(w));
-	gradient(s, (struct rect){ 0, GRAPHS, s->w, NAMES }, theme.panel_top,
-	    theme.panel_bottom);
-	fill(s, (struct rect){ 0, GRAPHS, s->w, 1 }, theme.line);
-	fill(s, (struct rect){ 0, v.y - 1, s->w, 1 }, theme.line);
-	text(s, 14, GRAPHS + 17, "Name", 12, TEXT_BOLD, m->sort == 0 ?
+	header_draw(s, (struct rect){ v.x, v.y - NAMES, v.w, NAMES });
+	well_draw(s, table);
+	text(s, 14, GRAPHS + 16, "Name", 12, TEXT_BOLD, m->sort == 0 ?
 	    theme.ink : theme.soft);
-	text(s, right - 180 - text_width("Number", 12, TEXT_BOLD), GRAPHS + 17,
+	text(s, right - 180 - text_width("Number", 12, TEXT_BOLD), GRAPHS + 16,
 	    "Number", 12, TEXT_BOLD, theme.soft);
 	text(s, right - 96 - text_width("Processor", 12, TEXT_BOLD), GRAPHS +
-	    17, "Processor", 12, TEXT_BOLD, m->sort == 1 ? theme.ink :
+	    16, "Processor", 12, TEXT_BOLD, m->sort == 1 ? theme.ink :
 	    theme.soft);
-	text(s, right - 6 - text_width("Memory", 12, TEXT_BOLD), GRAPHS + 17,
+	text(s, right - 6 - text_width("Memory", 12, TEXT_BOLD), GRAPHS + 16,
 	    "Memory", 12, TEXT_BOLD, m->sort == 2 ? theme.ink : theme.soft);
 	for (i = 0; i < m->n; i++)
 		there |= m->list[i].pid == m->chosen;
 	if (there)
 		button_draw(s, end_rect(w), "End Program", m->hover == -2,
-		    false);
+		    BUTTON_PLAIN);
 	snprintf(buf, sizeof(buf), "%d programs are running", m->n);
-	text(s, 12, GRAPHS - 15, buf, 13, 0, theme.soft);
+	steel_text(s, 3, GRAPHS - 15, buf, 13, 0, theme.soft);
 }
 
 enum { M_END, M_KILL };
@@ -448,7 +445,7 @@ monitor_mouse(struct window *w, const struct mouse *e)
 	if (scroll_mouse(w, &m->scroll, monitor_track(w), e))
 		return;
 	if (e->what != MOUSE_LEAVE && rect_has(v, e->x, e->y))
-		hover = (e->y - v.y - 2 + (int)m->scroll.at) / ROW;
+		hover = (e->y - v.y + (int)m->scroll.at) / ROW;
 	else if (e->what != MOUSE_LEAVE && rect_has(end_rect(w), e->x, e->y))
 		hover = -2;
 	if (hover != m->hover) {
@@ -536,7 +533,7 @@ monitor_open(void)
 	if (m == NULL)
 		return;
 	m->sort = 1;
-	w = window_new(&monitor_app, m, "System Monitor", 620, 520);
+	w = window_new(&monitor_app, m, "System Monitor", 540, 440);
 	if (w == NULL) {
 		free(m);
 		return;

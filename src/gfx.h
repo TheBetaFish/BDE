@@ -73,6 +73,17 @@ void shadow(struct surface *s, struct rect r, float blur, uint32_t color,
 /* Brushed steel: a gradient with fine horizontal streaks. */
 void steel(struct surface *s, struct rect r, uint32_t top, uint32_t bottom,
     int streaks);
+/* The three things that everything is made of. "lip" is the light that the
+ * lower edge catches, on the row under the rectangle. */
+/* Something that sticks out, to be pressed. */
+void raised(struct surface *s, struct rect r, float radius, uint32_t top,
+    uint32_t bottom, uint32_t edge, uint32_t lip, bool down);
+/* The rim of something that's set in. Draw it after what's inside. */
+void sunken(struct surface *s, struct rect r, float radius, uint32_t edge,
+    uint32_t lip, int shade);
+/* Dark glass, with something that lights up behind it. */
+void pane(struct surface *s, struct rect r, float radius, uint32_t top,
+    uint32_t bottom, uint32_t lip);
 /* A small glass ball, like the logo's. */
 void glass_ball(struct surface *s, float cx, float cy, float radius,
     uint32_t dark, uint32_t light);

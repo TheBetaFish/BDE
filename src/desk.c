@@ -448,6 +448,49 @@ window_snap(struct window *w, struct rect to)
 		motion_begin(&w->motion, from, w->at, 255, 255, 200);
 }
 
+void
+window_center(struct window *w)
+{
+	struct window *list[MAXWINDOWS];
+	struct rect area = work_area(), at = w->at, on = area;
+
+	if (last_used(list) > 1 && list[0] == w && !list[1]->minimized)
+		on = list[1]->at;
+	at.x = on.x + (on.w - at.w) / 2;
+	at.y = on.y + (on.h - at.h) * 2 / 5;
+	if (at.x + at.w > area.x + area.w)
+		at.x = area.x + area.w - at.w;
+	if (at.y + at.h > area.y + area.h)
+		at.y = area.y + area.h - at.h;
+	at.x = at.x < area.x ? area.x : at.x;
+	at.y = at.y < area.y ? area.y : at.y;
+	window_place(w, at);
+	motion_begin(&w->motion, shrunk(w->at, 93), w->at, 0, 255, 170);
+	damage_window(w);
+}
+
+/* Another size for what's in it, around the same middle */
+void
+window_fit(struct window *w, int width, int height)
+{
+	struct rect area = work_area(), from = w->motion.length > 0 ?
+	    w->motion.at : w->at, to = { 0, w->at.y, width + 2 * BORDER,
+	    height + TITLE + BORDER };
+
+	if (w->maximized || (width == w->w && height == w->h))
+		return;
+	to.x = w->at.x + (w->at.w - to.w) / 2;
+	if (to.x + to.w > area.x + area.w)
+		to.x = area.x + area.w - to.w;
+	if (to.y + to.h > area.y + area.h)
+		to.y = area.y + area.h - to.h;
+	to.x = to.x < area.x ? area.x : to.x;
+	to.y = to.y < area.y ? area.y : to.y;
+	window_place(w, to);
+	if (!w->minimized)
+		motion_begin(&w->motion, from, w->at, 255, 255, 140);
+}
+
 static struct rect
 half(bool right)
 {
@@ -584,9 +627,9 @@ window_reap(struct window *w)
 static struct rect
 title_button(struct window *w, int i)
 {
-	int x = settings.buttons_left ? 5 + i * 23 : w->at.w - 27 - i * 23;
+	int x = settings.buttons_left ? 3 + i * 21 : w->at.w - 25 - i * 21;
 
-	return (struct rect){ x, 4, 22, 22 };
+	return (struct rect){ x, 2, 22, 22 };
 }
 
 static void
@@ -596,12 +639,11 @@ frame_paint(struct window *w, struct surface *s, bool active)
 	    { 0xff1b3f9a, 0xff6cc0fa }, { 0xff59626c, 0xffe4e9ee } };
 	int width = w->at.w, i, room, tw, x;
 
+	/* It goes on into the rest of the window without an edge: they're one
+	 * piece of steel. */
 	steel(s, (struct rect){ 0, 0, width, TITLE }, active ? theme.title_top :
-	    theme.dim_top, active ? theme.title_bottom : theme.dim_bottom,
-	    active ? 5 : 2);
+	    theme.dim_top, theme.steel, 3);
 	fill(s, (struct rect){ 0, 1, width, 1 }, theme.shine);
-	fill(s, (struct rect){ 0, TITLE - 1, width, 1 }, active ? theme.frame :
-	    theme.frame_dim);
 	for (i = 0; i < 3; i++) {
 		struct rect r = title_button(w, i);
 		float cx = r.x + 11, cy = r.y + 11;
@@ -633,14 +675,13 @@ frame_paint(struct window *w, struct surface *s, bool active)
 				line(s, cx, cy - 3, cx, cy + 3, 1.5f, mark);
 		}
 	}
-	window_icon(s, w, settings.buttons_left ? width - 27 : 9, 6,
-	    18);
-	room = width - 2 * (w->fixed ? 34 : 84);
-	tw = text_width(w->title, 14, TEXT_BOLD);
+	window_icon(s, w, settings.buttons_left ? width - 25 : 9, 5, 16);
+	room = width - 2 * (w->fixed ? 32 : 76);
+	tw = text_width(w->title, 13, TEXT_BOLD);
 	x = tw < room ? (width - tw) / 2 : (width - room) / 2;
 	if (!theme.dark)
-		text_fit(s, x, 21, room, w->title, 14, TEXT_BOLD, 0x90ffffff);
-	text_fit(s, x, 20, room, w->title, 14, TEXT_BOLD, active ?
+		text_fit(s, x, 19, room, w->title, 13, TEXT_BOLD, 0xb0ffffff);
+	text_fit(s, x, 18, room, w->title, 13, TEXT_BOLD, active ?
 	    theme.title_ink : theme.dim_ink);
 }
 
@@ -665,6 +706,14 @@ window_draw(struct window *w, struct surface *s, struct rect part)
 	    TITLE });
 	surface_erase(s, (struct rect){ 0, s->h - BORDER, s->w, BORDER });
 	frame_paint(w, s, active);
+	plate_draw(s, (struct rect){ 0, TITLE, BORDER, s->h - TITLE });
+	plate_draw(s, (struct rect){ s->w - BORDER, TITLE, BORDER, s->h -
+	    TITLE });
+	plate_draw(s, (struct rect){ 0, s->h - BORDER, s->w, BORDER });
+	fill(s, (struct rect){ 1, 2, 1, s->h - 3 }, theme.lip);
+	fill(s, (struct rect){ s->w - 2, TITLE, 1, s->h - TITLE - 1 },
+	    0x20000000);
+	fill(s, (struct rect){ 1, s->h - 2, s->w - 2, 1 }, 0x30000000);
 	view = surface_view(s, (struct rect){ BORDER, TITLE, w->w, w->h });
 	w->app->paint(w, &view);
 	for (i = 0; i < 4; i++) {
@@ -1056,15 +1105,16 @@ hit_test(struct window *w, int x, int y)
 			return HIT_CLOSE + i;
 	if (sizes) {
 		int c = 14;
-		bool edge = x < 2 || y < 2 || x >= at.w - 2 || y >= at.h - 2;
+		bool edge = x < BORDER || y < 3 || x >= at.w - BORDER || y >=
+		    at.h - BORDER;
 
-		if (x < 2 || (edge && x < c))
+		if (x < BORDER || (edge && x < c))
 			hit |= HIT_LEFT;
-		else if (x >= at.w - 2 || (edge && x >= at.w - c))
+		else if (x >= at.w - BORDER || (edge && x >= at.w - c))
 			hit |= HIT_RIGHT;
-		if (y < 2 || (edge && y < c))
+		if (y < 3 || (edge && y < c))
 			hit |= HIT_TOP;
-		else if (y >= at.h - 2 || (edge && y >= at.h - c))
+		else if (y >= at.h - BORDER || (edge && y >= at.h - c))
 			hit |= HIT_BOTTOM;
 		if (hit != HIT_NONE)
 			return hit;
