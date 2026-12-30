@@ -31,6 +31,7 @@ static const struct option {
 	OPTION(wallpaper, WALL_PLANET, 0, WALL_COUNT - 1),
 	OPTION(fit, FIT_FILL, 0, FIT_TILE),
 	OPTION(wall_color, 0, 0, WALL_COLORS - 1),
+	OPTION(live, 1, 0, 1),
 	OPTION(accent, 0, 0, ACCENTS - 1),
 	OPTION(dark, 0, 0, 1),
 	OPTION(motion, 2, 0, 3),

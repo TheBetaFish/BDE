@@ -102,6 +102,9 @@ void blit_stretched(struct surface *dst, struct surface *src, struct rect to,
 void blit_between(struct surface *dst, struct surface *a, struct surface *b,
     struct rect r, int t);
 void blur(struct surface *s, int radius);
+/* Let all cores work on rows. Cost is about how many pixels are blended. */
+void rows_spread(void (*rows)(void *arg, int from, int to), void *arg, int from,
+    int to, int64_t cost);
 struct surface *surface_scaled(struct surface *src, int w, int h);
 
 struct surface *png_load(const char *path);

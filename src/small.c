@@ -422,7 +422,7 @@ ask_paint(struct window *w, struct surface *s)
 	struct ask *a = w->data;
 
 	plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
-	icon_draw(s, a->typed ? ICON_EDITOR : ICON_INFO, 14, 12, 38);
+	icon_draw(s, a->typed ? ICON_EDITOR : ICON_INFO, 10, 6, 48);
 	text_fit(s, 66, a->typed ? 27 : 37, s->w - 76, a->question, 16, 0,
 	    theme.ink);
 	if (a->typed)

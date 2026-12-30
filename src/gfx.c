@@ -30,6 +30,8 @@ struct work {
 	uint32_t top, bottom;
 	uint64_t *sums;
 	bool *changed;
+	void (*rows)(void *, int, int);
+	void *arg;
 };
 
 typedef void (*band_fn)(const struct work *, int from, int to);
@@ -149,6 +151,21 @@ spread(band_fn fn, const struct work *w, int from, int to, int64_t cost)
 		pthread_cond_wait(&pool.end, &pool.lock);
 	pthread_mutex_unlock(&pool.lock);
 	pthread_mutex_unlock(&pool.user);
+}
+
+static void
+other_rows(const struct work *w, int from, int to)
+{
+	w->rows(w->arg, from, to);
+}
+
+void
+rows_spread(void (*rows)(void *, int, int), void *arg, int from, int to,
+    int64_t cost)
+{
+	struct work w = { .rows = rows, .arg = arg };
+
+	spread(other_rows, &w, from, to, cost);
 }
 #endif
 

@@ -114,7 +114,7 @@ wait 300
 # It stays in the bar
 key super
 type zebra
-click 100 375 3
+click 100 338 3
 wait 200
 key down
 key down

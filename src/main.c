@@ -9,9 +9,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "look.h"
 #include "programs.h"
 
-/* The logo, put into the program as it is. */
+/* The logo and the icons, put into the program as they are. */
 __asm__(
     ".section .rodata\n"
     ".globl logo_png\n"
@@ -19,9 +20,14 @@ __asm__(
     ".incbin \"" LOGO "\"\n"
     ".globl logo_png_end\n"
     "logo_png_end:\n"
+    ".globl icons_png\n"
+    "icons_png:\n"
+    ".incbin \"" ICONS "\"\n"
+    ".globl icons_png_end\n"
+    "icons_png_end:\n"
     ".byte 0\n"
     ".text\n");
-extern const uint8_t logo_png[], logo_png_end[];
+extern const uint8_t logo_png[], logo_png_end[], icons_png[], icons_png_end[];
 
 int64_t
 now_ms(void)
@@ -103,6 +109,8 @@ main(int argc, char *argv[])
 	logo = png_decode(logo_png, logo_png_end - logo_png);
 	if (logo == NULL)
 		die("the logo can't be read");
+	if (!icons_start(icons_png, icons_png_end - icons_png))
+		die("the icons can't be read");
 	signal(SIGCHLD, SIG_IGN);	/* nobody waits for them */
 	signal(SIGPIPE, SIG_IGN);
 	settings_load();

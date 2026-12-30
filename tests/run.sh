@@ -170,6 +170,33 @@ mkdir -p "$dir/turned"
 HOME="$dir/turned" XDG_CONFIG_HOME= XDG_DATA_HOME= "$prog" -t "$dir/turn" \
     2>/dev/null
 check "windows turn around cleanly" 0 $?
+# The background moves if it should, also behind a window, and stands still
+# otherwise. Everything that changed is drawn again, or "check on" says so.
+moves() {
+	mkdir -p "$dir/live$1/.config/bryair-desktop"
+	echo "live=$1" >"$dir/live$1/.config/bryair-desktop/settings"
+	cat >"$dir/live$1.t" <<-END
+	check on
+	wait 1400
+	move 700 250
+	wait 100
+	shot $dir/live$1.a
+	key super+e
+	wait 500
+	drag 640 107 700 250
+	wait 300
+	key super+q
+	wait 700
+	shot $dir/live$1.b
+	END
+	HOME="$dir/live$1" XDG_CONFIG_HOME= XDG_DATA_HOME= "$prog" -t \
+	    "$dir/live$1.t" 2>/dev/null || echo failed
+	# Without the bar, because the clock may go on
+	head -c 2800000 "$dir/live$1.a" >"$dir/live$1.c"
+	head -c 2800000 "$dir/live$1.b" | cmp -s - "$dir/live$1.c" && echo same
+}
+check "the background moves" "" "$(moves 1)"
+check "the background stands still" "same" "$(moves 0)"
 # Many threads draw the same as one. The clock may move on between the two.
 cat >"$dir/draw" <<END
 check on
@@ -183,7 +210,8 @@ wait 500
 shot PICTURE
 END
 draw() {
-	mkdir -p "$dir/$1"
+	mkdir -p "$dir/$1/.config/bryair-desktop"
+	echo "live=0" >"$dir/$1/.config/bryair-desktop/settings"
 	sed "s|PICTURE|$dir/$1.ppm|" "$dir/draw" >"$dir/$1.t"
 	BDE_THREADS=$1 HOME="$dir/$1" XDG_CONFIG_HOME= XDG_DATA_HOME= \
 	    "$prog" -s 1920x1080 -t "$dir/$1.t"

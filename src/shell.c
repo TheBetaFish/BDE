@@ -368,7 +368,7 @@ bar_paint(void)
 		struct slot *p = &slots[i];
 		struct rect r = p->r;
 		bool hot = over.part == p->part && over.index == p->index;
-		int icon = h >= 50 ? 26 : h >= 40 ? 20 : 17;
+		int icon = h >= 50 ? 32 : h >= 40 ? 24 : 20;
 		struct window *w;
 		bool on;
 
@@ -665,7 +665,7 @@ popup_key(const struct key *k)
 
 /* ---- The menu ---- */
 
-enum { MENU_W = 280, MENU_HEAD = 54, MENU_ROW = 27, MENU_FOOT = 40,
+enum { MENU_W = 280, MENU_HEAD = 54, MENU_ROW = 30, MENU_FOOT = 40,
 	MENU_LIST = MENU_HEAD + 40 };
 
 static struct {
@@ -788,14 +788,12 @@ menu_paint(struct surface *s)
 		const struct program *p = menu.found[i];
 		bool on = i == menu.hover;
 
-		if (on) {
+		if (on)
 			accent_fill(s, r, false);
-			round_fill(s, (struct rect){ r.x + 6, r.y + 2, 23,
-			    23 }, bend(5), bend(5), 0xd0ffffff, 0xd0ffffff);
-		} else if ((i - menu.top) % 2 == 1)
+		else if ((i - menu.top) % 2 == 1)
 			fill(s, r, theme.paper_other);
-		program_draw(s, p, r.x + 8, r.y + 4, 19);
-		text_fit(s, r.x + 38, r.y + 19, r.w - 46, p->name, 14, 0, on ?
+		program_draw(s, p, r.x + 7, r.y + 3, 24);
+		text_fit(s, r.x + 40, r.y + 20, r.w - 48, p->name, 14, 0, on ?
 		    0xffffffff : theme.ink);
 	}
 	if (menu.n > menu.rows) {
@@ -819,7 +817,7 @@ menu_paint(struct surface *s)
 
 		raised_draw(s, r, bend(6), menu.foot == i ? UI_HOT : 0,
 		    BUTTON_PLAIN);
-		icon_draw(s, foot_icons[i], r.x + 8, r.y + 4, 18);
+		icon_draw(s, foot_icons[i], r.x + 7, r.y + 3, 20);
 	}
 }
 
@@ -1209,7 +1207,7 @@ switcher_paint(struct surface *s)
 			continue;
 		if (i == switcher.at)
 			accent_fill(s, r, false);
-		window_icon(s, w, r.x + 10, r.y + 7, 24);
+		window_icon(s, w, r.x + 7, r.y + 3, 32);
 		text_fit(s, r.x + 46, r.y + 24, r.w - 56, w->title, 15, 0,
 		    i == switcher.at ? 0xffffffff : w->minimized ? theme.soft :
 		    theme.ink);
@@ -1295,7 +1293,7 @@ toast_paint(struct surface *s)
 	surface_clear(s, 0);
 	pane(s, (struct rect){ 0, 0, s->w, s->h }, bend(8), theme.pane_top,
 	    theme.pane_bottom, 0);
-	icon_draw(s, ICON_INFO, 12, 9, 22);
+	icon_draw(s, ICON_INFO, 11, 8, 24);
 	text_fit(s, 44, 25, s->w - 56, toast_text, 14, 0, theme.pane_ink);
 }
 

@@ -10,6 +10,7 @@ enum pointer { POINTER_ARROW, POINTER_TEXT, POINTER_WIDTH, POINTER_HEIGHT,
 enum { POINTER_SIZE = 40, POINTER_HOT = 12 };
 
 struct surface *pointer_new(enum pointer kind);
+bool icons_start(const uint8_t *png, unsigned long size);
 void icon_draw(struct surface *s, enum icon icon, int x, int y, int size);
 /* A window's icon: its picture if it has one. */
 void window_icon(struct surface *s, const struct window *w, int x, int y,

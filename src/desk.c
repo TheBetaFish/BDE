@@ -26,6 +26,8 @@ struct surface *logo, *screen, *wallpaper;
 static struct surface *old_wall, *mixed_wall;	/* while one becomes the other */
 static int64_t wall_since;
 static bool wall_again;
+static struct space *space;		/* what moves the background */
+static int64_t space_ms, space_last, space_at;
 static int wall_fd = -1;
 static struct settings applied;
 static int64_t save_at;
@@ -791,6 +793,8 @@ wall_fit(int w, int h)
 	surface_free(mixed_wall);
 	old_wall = mixed_wall = NULL;
 	wallpaper = s;
+	space_free(space);
+	space = NULL;
 }
 
 static void
@@ -806,10 +810,12 @@ static void
 wall_arrived(void)
 {
 	bool failed = false;
-	struct surface *s = wall_take(&failed);
+	struct space *moves = NULL;
+	struct surface *s = wall_take(&failed, &moves);
 
 	if (wall_again) {
 		surface_free(s);
+		space_free(moves);
 		wall_again = false;
 		wall_change();
 		return;
@@ -825,8 +831,12 @@ wall_arrived(void)
 	}
 	if (s == NULL || s->w != screen->w || s->h != screen->h) {
 		surface_free(s);
+		space_free(moves);
 		return;
 	}
+	space_free(space);
+	space = moves;
+	space_ms = space_last = space_at = 0;
 	surface_free(old_wall);
 	old_wall = NULL;
 	if (settings.motion > 0) {
@@ -880,6 +890,42 @@ static bool
 window_visible(struct window *w)
 {
 	return w->pic != NULL && (!w->minimized || w->motion.length > 0);
+}
+
+/* Nothing of the background is seen here, so it doesn't have to move. */
+static bool
+covered(struct rect r)
+{
+	int i;
+
+	if (rect_contains(bar_rect(), r))
+		return true;
+	for (i = 0; i < nwindows; i++) {
+		struct window *w = stack[i];
+
+		if (window_visible(w) && w->motion.length == 0 &&
+		    rect_contains(w->maximized ? w->at : grown(w->at, -14), r))
+			return true;
+	}
+	return false;
+}
+
+static void
+space_step(int64_t now)
+{
+	struct region changed = { .n = 0 };
+	int i, next;
+
+	if (space == NULL || now < space_at)
+		return;
+	/* It rests while nobody can see it, and then goes on from there. */
+	if (space_last != 0)
+		space_ms += now - space_last < 100 ? now - space_last : 100;
+	space_last = now;
+	next = space_draw(space, wallpaper, space_ms, covered, &changed);
+	for (i = 0; i < changed.n; i++)
+		damage(changed.r[i]);
+	space_at = now + next;
 }
 
 /* The background and the windows from the lowest to this one. What a window
@@ -1060,6 +1106,7 @@ render(int64_t now)
 
 	step_motions(now);
 	shell_step(now);
+	space_step(now);
 	for (i = 0; i < nwindows; i++)
 		if (window_visible(stack[i]) || !stack[i]->minimized)
 			if (stack[i]->dirty || stack[i]->frame_dirty)
@@ -1080,6 +1127,8 @@ render_needed(void)
 {
 	int i;
 
+	if (space != NULL && now_ms() >= space_at)
+		return true;
 	for (i = 0; i < nwindows; i++)
 		if (!stack[i]->minimized && (stack[i]->dirty ||
 		    stack[i]->frame_dirty))
@@ -1762,6 +1811,7 @@ desk_settings(void)
 	theme_update();
 	clients_look();
 	if (a->wallpaper != b->wallpaper || a->fit != b->fit ||
+	    a->live != b->live ||
 	    a->wall_color != b->wall_color ||
 	    (wall_colored && a->accent != b->accent) ||
 	    (b->wallpaper == WALL_PICTURE &&
@@ -1909,6 +1959,8 @@ desk_run(void)
 				wait = sooner(wait, next_frame, now);
 		}
 		now = now_ms();
+		if (space != NULL && output.ready())
+			wait = sooner(wait, space_at, now);
 		if (repeat_code != 0)
 			wait = sooner(wait, repeat_at, now);
 		if (save_at != 0)

@@ -130,6 +130,19 @@ item_show(struct window *w, int i)
 	scroll_show(w, &f->scroll, y - 3, y + r.h + 3);
 }
 
+/* Some folders in the user's own have a use that everyone knows. */
+static enum icon
+folder_icon(const char *in, const char *name)
+{
+	const char *home = getenv("HOME");
+
+	if (home == NULL || strcmp(in, home) != 0)
+		return ICON_FOLDER;
+	return strcmp(name, "Documents") == 0 ? ICON_DOCUMENTS :
+	    strcmp(name, "Downloads") == 0 ? ICON_DOWNLOADS :
+	    strcmp(name, "Pictures") == 0 ? ICON_PICTURES : ICON_FOLDER;
+}
+
 /* Read the folder. When it's the same one again, what's selected and where
  * it's scrolled to stay the same. */
 static void
@@ -189,8 +202,8 @@ load(struct window *w, const char *select, bool again)
 		    is_picture(d->d_name) : has_ending(d->d_name,
 		    f->pick.endings)))
 			continue;
-		e.icon = e.folder ? ICON_FOLDER : is_picture(d->d_name) ?
-		    ICON_PICTURE : ICON_FILE;
+		e.icon = e.folder ? folder_icon(f->path, d->d_name) :
+		    is_picture(d->d_name) ? ICON_PICTURE : ICON_FILE;
 		if (f->n == room) {
 			struct entry *more;
 
@@ -1202,10 +1215,10 @@ static const struct {
 	const char *name, *path;
 	enum icon icon;
 } places[] = {
-	{ "Home", "~", ICON_FOLDER }, { "Documents", "~/Documents",
-	    ICON_FOLDER }, { "Downloads", "~/Downloads", ICON_FOLDER },
-	{ "Pictures", "~/Pictures", ICON_PICTURE },
-	{ "Computer", "/", ICON_MONITOR }, { "Trash", NULL, ICON_TRASH },
+	{ "Home", "~", ICON_HOME }, { "Documents", "~/Documents",
+	    ICON_DOCUMENTS }, { "Downloads", "~/Downloads", ICON_DOWNLOADS },
+	{ "Pictures", "~/Pictures", ICON_PICTURES },
+	{ "Computer", "/", ICON_COMPUTER }, { "Trash", NULL, ICON_TRASH },
 };
 enum { PLACES = sizeof(places) / sizeof(*places) };
 
@@ -1362,7 +1375,7 @@ row_paint(struct surface *s, struct files *f, int i, struct rect r)
 
 		fill(s, r, c);
 	}
-	icon_draw(s, e->icon, r.x + 8, r.y + 2, 18);
+	icon_draw(s, e->icon, r.x + 7, r.y + 1, 20);
 	text_fit(s, r.x + 34, r.y + 16, (wide ? size_x - 16 : r.x + r.w - 8) -
 	    r.x - 34, e->name, 14, 0, ink);
 	if (!wide)
@@ -1398,7 +1411,7 @@ cell_paint(struct surface *s, struct files *f, int i, struct rect r)
 		    at.h + 2 }), 0, 0, 1, e->on ? 0xc0ffffff :
 		    theme.line);
 	} else
-		icon_draw(s, e->icon, r.x + r.w / 2 - 30, r.y + 12, 60);
+		icon_draw(s, e->icon, r.x + r.w / 2 - 32, r.y + 10, 64);
 	text_fit(s, w < room ? r.x + (r.w - w) / 2 : r.x + 5, r.y + r.h - 12,
 	    room, e->name, 13, 0, e->on ? 0xffffffff : theme.ink);
 }
@@ -1550,7 +1563,7 @@ files_paint(struct window *w, struct surface *s)
 				accent_fill(s, r, false);
 			else if (f->over == 10 + i)
 				fill(s, r, theme.hover);
-			icon_draw(s, places[i].icon, r.x + 8, r.y + 4, 18);
+			icon_draw(s, places[i].icon, r.x + 7, r.y + 2, 20);
 			text(s, r.x + 34, r.y + 18, places[i].name, 14, 0, on ?
 			    0xffffffff : theme.ink);
 		}

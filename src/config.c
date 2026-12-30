@@ -16,8 +16,8 @@ static const struct {
 	enum icon icon;
 } pages[PAGES] = {
 	{ "Background", ICON_PICTURE }, { "Look", ICON_BRUSH },
-	{ "Windows", ICON_COPY }, { "Bar and Clock", ICON_SETTINGS },
-	{ "Mouse and Keys", ICON_INFO }, { "Terminal", ICON_TERMINAL },
+	{ "Windows", ICON_COPY }, { "Bar and Clock", ICON_COMPUTER },
+	{ "Mouse and Keys", ICON_SETTINGS }, { "Terminal", ICON_TERMINAL },
 };
 
 struct config {
@@ -134,8 +134,8 @@ page_background(struct ui *u, struct config *c)
 			    "Choose\xe2\x80\xa6" : "Can't be read";
 
 			fill(u->s, r, theme.paper_other);
-			icon_draw(u->s, ICON_PICTURE, r.x + THUMB_W / 2 - 18,
-			    r.y + 20, 36);
+			icon_draw(u->s, ICON_PICTURE, r.x + THUMB_W / 2 - 24,
+			    r.y + 13, 48);
 			text(u->s, r.x + (THUMB_W - text_width(say, 13, 0)) /
 			    2, r.y + 78, say, 13, 0, theme.soft);
 		}
@@ -158,6 +158,8 @@ page_background(struct ui *u, struct config *c)
 		text_fit(u->s, u->x + 204, u->y + 20, u->width - 204,
 		    base_name(settings.picture), 14, 0, theme.soft);
 	u->y += 40;
+	if (settings.wallpaper <= WALL_SUNRISE)
+		changed |= ui_switch(u, "Moving background", &settings.live);
 	if (settings.wallpaper == WALL_PICTURE)
 		changed |= ui_choice(u, "How it fits", fits, 4, &settings.fit);
 	if (settings.wallpaper == WALL_COLOR ||
@@ -410,10 +412,7 @@ config_paint(struct window *w, struct surface *s)
 			accent_fill(s, r, false);
 		else if (i % 2 == 1)
 			fill(s, r, theme.paper_other);
-		if (on)
-			round_fill(s, (struct rect){ r.x + 6, r.y + 3, 24,
-			    24 }, bend(4), bend(4), 0xd0ffffff, 0xd0ffffff);
-		icon_draw(s, pages[i].icon, r.x + 8, r.y + 5, 20);
+		icon_draw(s, pages[i].icon, r.x + 7, r.y + 3, 24);
 		text(s, r.x + 38, r.y + 20, pages[i].name, 14, 0, on ?
 		    0xffffffff : theme.ink);
 	}

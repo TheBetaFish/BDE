@@ -11,7 +11,8 @@ processor draws everything, and all of the following is this project's own code:
   halves and quarters of the screen, maximized, minimized and kept above others
 - the bar, a menu with search, and menus on the right mouse button that fit what
   was clicked: the background, a title, the bar, a file, a text
-- eight backgrounds, drawn to fit any screen, or a PNG or JPEG of your own
+- eight backgrounds, drawn to fit any screen, or a PNG or JPEG of your own;
+  the planet turns, with asteroids and a moon around it
 - the typeface, made of pen strokes, so it's sharp at every size, with the
   letters of the languages written in Latin, Greek and Cyrillic
 - the apps: a terminal that programs treat as an xterm, Files with a trash, a
@@ -153,6 +154,15 @@ rules make one thing of it, and apps get the same from `libbde`:
 
 A window is as big as what's in it. There's no room that nothing uses.
 
+Icons are things you could pick up, lit from above. `data/icons/draw.py` draws
+them, and `data/icons/sheet.py` makes `data/icons.png` from that, with a picture
+of its own for each size. Building BDE needs neither of the two.
+
+The planet isn't a video. The processor draws it while it turns, and only what
+changed, and nothing at all where windows cover it. That still costs something:
+about 6% of one core on a screen of 1280x800, 16% on 1920x1080 and 43% on
+3840x2160. Settings, Background, "Moving background" turns it off.
+
 ## How it's put together
 
 | File | |
@@ -161,7 +171,8 @@ A window is as big as what's in it. There's no room that nothing uses.
 | `src/shell.c` | the bar, the menus, the calendar |
 | `src/gfx.c`, `src/font.c`, `src/png.c`, `src/jpeg.c` | drawing, text, pictures |
 | `src/look.c`, `src/ui.c` | icons, pointers, buttons, switches, scrolling |
-| `src/wall.c`, `src/settings.c` | the backgrounds, what's chosen |
+| `src/wall.c`, `src/space.c` | the backgrounds, the planet that turns |
+| `src/settings.c` | what's chosen |
 | `src/terminal.c`, `src/files.c`, `src/editor.c`, `src/paint.c`, `src/calculator.c`, `src/monitor.c`, `src/mines.c`, `src/config.c`, `src/small.c` | the apps |
 | `src/clients.c`, `src/programs.c` | windows of other programs, and finding them |
 | `lib/` | the library for apps |

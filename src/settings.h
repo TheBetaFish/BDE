@@ -15,7 +15,7 @@ enum { SHAPE_SQUARE, SHAPE_ROUND, SHAPE_ROUNDER };
 enum { ACCENTS = 8, WALL_COLORS = 12 };
 
 struct settings {
-	int wallpaper, fit, wall_color;
+	int wallpaper, fit, wall_color, live;
 	int accent, dark, motion, shape, shadows, buttons_left;
 	int bar_top, bar_size, bar_look, bar_center, bar_names, pins;
 	int clock_24, clock_seconds, clock_date;
