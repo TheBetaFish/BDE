@@ -327,6 +327,18 @@ to_top(struct window *w)
 	stack[i] = w;
 }
 
+/* Out of the bar, or from where it is if it's still on its way there. */
+static void
+come_back(struct window *w)
+{
+	bool in_bar = w->motion.length == 0;
+
+	if (!in_bar)
+		damage_window(w);
+	motion_begin(&w->motion, in_bar ? task_place(w) : w->motion.at, w->at,
+	    in_bar ? 0 : w->motion.alpha, 255, 220);
+}
+
 void
 window_show(struct window *w)
 {
@@ -337,7 +349,7 @@ window_show(struct window *w)
 	}
 	if (w->minimized) {
 		w->minimized = false;
-		motion_begin(&w->motion, task_place(w), w->at, 0, 255, 220);
+		come_back(w);
 		damage_window(w);
 	}
 	set_focus(w);
@@ -349,9 +361,11 @@ window_minimize(struct window *w)
 	if (w->minimized)
 		return;
 	w->minimized = true;
-	motion_begin(&w->motion, w->motion.length > 0 ? w->motion.at : w->at,
-	    task_place(w), 255, 0, 220);
 	damage(grown(w->at, SHADOW));
+	damage_window(w);
+	motion_begin(&w->motion, w->motion.length > 0 ? w->motion.at : w->at,
+	    task_place(w), w->motion.length > 0 ? w->motion.alpha : 255, 0,
+	    220);
 	moved_under = true;
 	frame_changed(w);
 	focus_other();
@@ -378,7 +392,7 @@ show_desktop(void)
 		if (!w->put_away)
 			continue;
 		w->put_away = w->minimized = false;
-		motion_begin(&w->motion, task_place(w), w->at, 0, 255, 220);
+		come_back(w);
 		damage_window(w);
 	}
 	focus_other();

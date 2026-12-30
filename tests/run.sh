@@ -151,6 +151,25 @@ check "another background is saved" "wallpaper=1" \
 check "dark mode is saved" "dark=1" \
     "$(get home/.config/bryair-desktop/settings | grep dark=)"
 check "quits from the menu" "" "$(ls "$dir/late" 2>/dev/null)"
+# Windows that turn around on their way to the bar leave nothing behind
+cat >"$dir/turn" <<END
+check on
+wait 500
+key super+e
+wait 500
+key super+d
+wait 60
+key super+d
+wait 60
+key super+d
+wait 400
+key super+d
+wait 400
+END
+mkdir -p "$dir/turned"
+HOME="$dir/turned" XDG_CONFIG_HOME= XDG_DATA_HOME= "$prog" -t "$dir/turn" \
+    2>/dev/null
+check "windows turn around cleanly" 0 $?
 # Many threads draw the same as one. The clock may move on between the two.
 cat >"$dir/draw" <<END
 check on
