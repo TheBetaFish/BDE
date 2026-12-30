@@ -46,9 +46,22 @@ with it. Built by hand, it takes over the console that it's started from:
 
     make && ./bryair-desktop
 
-It has to run as root for now, because only root may read the mouse and the
+Started like this it has to be root, because only root may read the mouse and the
 keyboard. The console has to show pictures and not only text. With UEFI it
 always does. With BIOS it does in bryairBSD's image, but not in a plain FreeBSD.
+
+## Accounts
+
+`bryair-desktop -l` is what bryairBSD starts. The first time, it asks for your name
+and a password and makes an account. After that it's the login screen. The desktop
+then runs as you and not as root. A small part stays root: it checks passwords,
+hands over the mouse and the keyboard, shuts down, and ends everything that you
+started when you log out.
+
+Super+L locks the screen. Settings, Accounts changes your password and adds more
+people, who each have their own files and settings. Someone who "can change the
+system" can become root with `su` in a terminal. root's password is the first
+account's.
 
 ## Making it yours
 
@@ -72,6 +85,7 @@ picture. It begins anew at every start.
 | Super+T, Super+E, Super+I | a terminal, the files, the settings |
 | Super+Q, Alt+F4 | close the window |
 | Super+arrows | left half, right half, maximize, back or minimize |
+| Super+L | lock the screen |
 | Super+M, Super+D | minimize this window, or all |
 | Alt+Tab | the next window |
 | Super+drag | move a window from anywhere in it |
@@ -234,6 +248,8 @@ costs something: about 6% of one core on a screen of 1280x800, 16% on 1920x1080 
 | `src/link.c` | sockets, for both protocols |
 | `lib/` | the library for apps |
 | `apps/` | apps that use it |
+| `src/gate.c` | the login screen and the locked screen |
+| `src/session.c`, `src/accounts.c` | the part that's root, and the accounts |
 | `src/console.c` | screen, mouse and keyboard on bryairBSD |
 | `src/wayland.c` | a window on another desktop |
 | `src/script.c` | no screen: a script does the clicking, for tests |

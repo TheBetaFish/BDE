@@ -1,0 +1,769 @@
+/* SPDX-License-Identifier: 0BSD */
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "gate.h"
+#include "session.h"
+#include "shell.h"
+
+/* ---- Forms: a few lines to fill in, and a button ---- */
+
+enum { FIELDS = 5, FIELD_H = 30, FIELD_ROW = 52, SIDES = 28 };
+
+struct form {
+	const char *button, *cancel;		/* no cancel is NULL */
+	int n, active;
+	struct {
+		const char *label;
+		struct field f;
+	} row[FIELDS];
+	const char *check;			/* a switch, or NULL */
+	int checked;
+	struct ui ui;
+	char wrong[160];
+	int name, full;		/* the rows with these, or -1. The user name */
+	bool own_name;		/* follows the other until it's changed */
+};
+
+enum { FORM_NOTHING, FORM_GO, FORM_CANCEL };
+
+static void
+form_add(struct form *f, const char *label, bool hidden)
+{
+	f->row[f->n].label = label;
+	f->row[f->n++].f.hidden = hidden;
+}
+
+static const char *
+form_text(const struct form *f, int row)
+{
+	return f->row[row].f.text;
+}
+
+static void
+form_wrong(struct form *f, const char *why, int row)
+{
+	snprintf(f->wrong, sizeof(f->wrong), "%s", why);
+	f->active = row;
+	f->row[row].f.all = f->row[row].f.text[0] != '\0';
+}
+
+static void
+form_forget(struct form *f)
+{
+	int i;
+
+	for (i = 0; i < f->n; i++)
+		if (f->row[i].f.hidden) {
+			forget(f->row[i].f.text, sizeof(f->row[i].f.text));
+			f->row[i].f.at = 0;
+			f->row[i].f.all = false;
+		}
+}
+
+/* Text in lines that fit. Gives back how high it is. */
+static int
+lines(struct surface *s, int x, int y, int w, const char *str, int size,
+    uint32_t color)
+{
+	char line[200], word[80];
+	int high = 0, n;
+
+	line[0] = '\0';
+	for (;;) {
+		n = (int)strcspn(str, " ");
+		n = n > (int)sizeof(word) - 1 ? (int)sizeof(word) - 1 : n;
+		memcpy(word, str, n);
+		word[n] = '\0';
+		if (line[0] != '\0') {
+			char both[sizeof(line) + sizeof(word)];
+
+			snprintf(both, sizeof(both), "%s %s", line, word);
+			if (n > 0 && strlen(both) < sizeof(line) &&
+			    text_width(both, size, 0) <= w) {
+				memcpy(line, both, strlen(both) + 1);
+				n = -n;
+			}
+		}
+		if (n >= 0) {
+			if (line[0] != '\0') {
+				high += size + 6;
+				if (s != NULL)
+					steel_text(s, x, y + high - 6, line,
+					    size, 0, color);
+			}
+			if (n == 0)
+				return high;
+			memcpy(line, word, n + 1);
+		}
+		str += abs(n);
+		str += *str == ' ';
+	}
+}
+
+/* Lay it out from x, y; draw it or handle the mouse; and give back what was
+ * pressed. *end is how far down it goes. */
+static int
+form_do(struct form *f, struct surface *s, const struct mouse *m, int x, int y,
+    int w, bool active, int *end)
+{
+	struct ui *u = &f->ui;
+	int i, what = FORM_NOTHING, half = (w - 10) / 2;
+
+	ui_begin(u, s, m, x, y, w);
+	for (i = 0; i < f->n; i++) {
+		struct rect r = { x, u->y + 20, w, FIELD_H };
+
+		if (s != NULL) {
+			steel_text(s, x, u->y + 14, f->row[i].label, 13, 0,
+			    theme.soft);
+			field_draw(s, r, &f->row[i].f, NULL, active && i ==
+			    f->active);
+		}
+		if (m != NULL && m->what == MOUSE_DOWN && rect_has(r, m->x,
+		    m->y)) {
+			f->active = i;
+			field_click(&f->row[i].f, r, m->x);
+		}
+		u->y += FIELD_ROW;
+	}
+	if (f->check != NULL) {
+		ui_switch(u, f->check, &f->checked);
+		u->y += 4;
+	}
+	if (f->wrong[0] != '\0')
+		u->y += lines(s, x, u->y + 2, w, f->wrong, 14, theme.dark ?
+		    0xffff8a80 : 0xffb3261e) + 4;
+	u->y += 10;
+	if (ui_button(u, (struct rect){ f->cancel != NULL ? x + w - half : x,
+	    u->y, f->cancel != NULL ? half : w, 32 }, f->button, BUTTON_MAIN))
+		what = FORM_GO;
+	if (f->cancel != NULL && ui_button(u, (struct rect){ x, u->y, half,
+	    32 }, f->cancel, BUTTON_PLAIN))
+		what = FORM_CANCEL;
+	*end = u->y + 32;
+	ui_end(u);
+	return what;
+}
+
+static int
+form_key(struct form *f, const struct key *k)
+{
+	bool back = k->ch == K_UP || (k->ch == '\t' && (k->mods & MOD_SHIFT));
+	bool on = k->ch == K_DOWN || k->ch == '\t' || (k->ch == '\r' &&
+	    f->active < f->n - 1);
+	struct field *full = f->full >= 0 ? &f->row[f->full].f : NULL;
+	size_t i, n = 0;
+	char name[NAME_SIZE];
+
+	if (k->ch == 27)
+		return FORM_CANCEL;
+	if (back || on) {
+		f->active = (f->active + (back ? f->n - 1 : 1)) % f->n;
+		f->row[f->active].f.all = f->row[f->active].f.text[0] != '\0';
+		return FORM_NOTHING;
+	}
+	if (k->ch == '\r')
+		return FORM_GO;
+	if (!field_key(&f->row[f->active].f, k))
+		return FORM_NOTHING;
+	f->wrong[0] = '\0';
+	if (f->active == f->name)
+		f->own_name = f->row[f->name].f.text[0] != '\0';
+	/* "Robin Reed" gets the user name "robin". */
+	if (f->active != f->full || f->own_name)
+		return FORM_NOTHING;
+	for (i = 0; full->text[i] != '\0' && n < 16; i++)
+		if (isalnum((unsigned char)full->text[i]))
+			name[n++] = (char)tolower((unsigned char)
+			    full->text[i]);
+		else if (n > 0)
+			break;
+	name[n] = '\0';
+	field_set(&f->row[f->name].f, account_name_fits(name) ? name : "");
+	return FORM_NOTHING;
+}
+
+/* The rows of a new account begin at this one. */
+static bool
+person_read(struct form *f, int row, struct account *a)
+{
+	if (form_text(f, row)[0] == '\0') {
+		form_wrong(f, "What is your name?", row);
+		return false;
+	}
+	if (!account_name_fits(form_text(f, row + 1))) {
+		form_wrong(f, "The user name can have small letters, digits, - "
+		    "and _, and starts with a letter.", row + 1);
+		return false;
+	}
+	if (form_text(f, row + 2)[0] == '\0') {
+		form_wrong(f, "Choose a password.", row + 2);
+		return false;
+	}
+	if (strlen(form_text(f, row + 2)) >= SECRET_SIZE) {
+		form_wrong(f, "The password is too long.", row + 2);
+		return false;
+	}
+	if (strcmp(form_text(f, row + 2), form_text(f, row + 3)) != 0) {
+		form_wrong(f, "The two passwords aren't the same.", row + 3);
+		return false;
+	}
+	snprintf(a->full, sizeof(a->full), "%.*s", FULL_SIZE - 1,
+	    form_text(f, row));
+	snprintf(a->name, sizeof(a->name), "%.*s", NAME_SIZE - 1,
+	    form_text(f, row + 1));
+	return true;
+}
+
+/* ---- The gate ---- */
+
+enum { PLATE_W = 400, LOGO_W = 118, LOGO_H = 80, PEOPLE = 64, SHOWN = 5,
+	PERSON = 44, POWERS_W = 236, POWERS_H = 48, TIME_W = 420, TIME_H = 104 };
+
+static enum gate shut;
+static void (*opens)(const char *);
+static struct form form;
+static bool welcome;			/* there is no account yet */
+static struct account people[PEOPLE];
+static int npeople, chosen, first;	/* first: the upper one that's shown */
+static struct surface *small_logo;
+static bool caps_shown;
+
+/* What's on the background */
+enum { PLATE, POWERS, TIME, PARTS };
+static struct part {
+	struct rect at;
+	struct surface *pic;
+	bool dirty;
+} parts[PARTS];
+static struct ui power_ui;
+static char time_text[16], date_text[64];
+
+bool
+gate_shut(void)
+{
+	return shut != GATE_OPEN;
+}
+
+static const char *
+gate_title(void)
+{
+	return welcome ? "Welcome to bryairBSD" : shut == GATE_LOCK ?
+	    "Locked" : "bryairBSD";
+}
+
+static struct rect
+person_at(int i)
+{
+	return (struct rect){ SIDES, 18 + LOGO_H + 48 + (i - first) * PERSON,
+	    PLATE_W - 2 * SIDES, PERSON - 4 };
+}
+
+/* A ball with the first letter of a name */
+static void
+person_draw(struct surface *s, struct rect r, const struct account *a, bool on,
+    bool one)
+{
+	char letter[2] = { (char)toupper((unsigned char)a->full[0]), '\0' };
+	float cy = r.y + r.h / 2.0f;
+	uint32_t ink = on && !one ? 0xffffffff : theme.ink;
+	int x = r.x + 22;
+
+	if (on && !one)
+		accent_fill(s, r, false);
+	glass_draw(s, x, cy, 15, theme.accent_edge, theme.accent_top);
+	if (letter[0] > ' ' && letter[0] < 127)
+		text(s, x - text_width(letter, 17, TEXT_BOLD) / 2, (int)cy + 6,
+		    letter, 17, TEXT_BOLD, 0xffffffff);
+	text_fit(s, x + 26, (int)cy + 6, r.w - 60, a->full, 17, TEXT_BOLD,
+	    ink);
+}
+
+/* Lay out the plate, and draw it or handle the mouse. */
+static int
+plate_do(struct surface *s, const struct mouse *m, int *high)
+{
+	int y = 18 + LOGO_H + 34, what, i, w = PLATE_W - 2 * SIDES;
+	const char *title = gate_title();
+	bool caps;
+
+	if (s != NULL) {
+		plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
+		if (small_logo != NULL)
+			blit(s, small_logo, (struct rect){ 0, 0, small_logo->w,
+			    small_logo->h }, (PLATE_W - small_logo->w) / 2,
+			    18);
+		steel_text(s, (PLATE_W - text_width(title, 20, TEXT_BOLD)) / 2,
+		    y, title, 20, TEXT_BOLD, theme.ink);
+	}
+	y += 14;
+	if (welcome)
+		y += lines(s, SIDES, y, w, "Make your account. Its password is "
+		    "also the one for \"root\", who can change everything in "
+		    "the system.", 14, theme.ink) + 10;
+	else {
+		for (i = first; i < npeople && i < first + SHOWN; i++) {
+			struct rect r = person_at(i);
+
+			if (s != NULL)
+				person_draw(s, r, &people[i], i == chosen,
+				    npeople == 1);
+			if (m != NULL && m->what == MOUSE_DOWN && rect_has(r,
+			    m->x, m->y) && i != chosen) {
+				chosen = i;
+				form_forget(&form);
+				form.wrong[0] = '\0';
+			}
+			y = r.y + PERSON;
+		}
+		y += 4;
+	}
+	what = form_do(&form, s, m, SIDES, y, w, true, &y);
+	input_mods(&caps);
+	if (caps) {
+		if (s != NULL)
+			steel_text(s, SIDES, y + 22, "Caps Lock is on", 14, 0,
+			    theme.ink);
+		y += 24;
+	}
+	*high = y + 24;
+	return what;
+}
+
+static void
+part_place(int which, struct rect at)
+{
+	struct part *p = &parts[which];
+
+	if (p->pic == NULL || p->at.w != at.w || p->at.h != at.h) {
+		surface_free(p->pic);
+		p->pic = surface_new(at.w, at.h);
+	}
+	if (memcmp(&p->at, &at, sizeof(at)) != 0) {
+		damage(grown(p->at, SHADOW));
+		damage(grown(at, SHADOW));
+	}
+	p->at = at;
+	p->dirty = true;
+}
+
+/* The plate is as high as what's on it. */
+static void
+plate_fit(void)
+{
+	int high, low = parts[TIME].at.y + parts[TIME].at.h + 10, y;
+
+	plate_do(NULL, NULL, &high);
+	y = (screen->h - high) * 45 / 100;
+	if (y < low && screen->h - high > low + 10)
+		y = low;
+	part_place(PLATE, (struct rect){ (screen->w - PLATE_W) / 2, y < 0 ? 0 :
+	    y, PLATE_W, high });
+}
+
+void
+gate_resized(void)
+{
+	if (shut == GATE_OPEN)
+		return;
+	part_place(TIME, (struct rect){ (screen->w - TIME_W) / 2, 24, TIME_W,
+	    TIME_H });
+	if (shut == GATE_LOGIN)
+		part_place(POWERS, (struct rect){ screen->w - POWERS_W - 16,
+		    screen->h - POWERS_H - 16, POWERS_W, POWERS_H });
+	plate_fit();
+}
+
+/* Does the switch between people need a new form? */
+static void
+form_begin(void)
+{
+	npeople = 0;
+	if (shut == GATE_LOCK)
+		people[npeople++] = *session_who();
+	else
+		npeople = accounts_list(people, PEOPLE);
+	welcome = npeople == 0;
+	chosen = first = 0;
+	forget(&form, sizeof(form));
+	form.name = form.full = -1;
+	if (welcome) {
+		form_add(&form, "Your name", false);
+		form_add(&form, "User name", false);
+		form.full = 0;
+		form.name = 1;
+	}
+	form_add(&form, "Password", true);
+	if (welcome)
+		form_add(&form, "The same password again", true);
+	form.button = welcome ? "Make Account" : shut == GATE_LOCK ? "Unlock" :
+	    "Log In";
+}
+
+void
+gate_begin(enum gate how, void (*open)(const char *name))
+{
+	shut = how;
+	opens = open;
+	if (small_logo == NULL)
+		small_logo = surface_scaled(logo, LOGO_W, LOGO_H);
+	form_begin();
+	time_text[0] = '\0';
+	gate_step();
+	if (screen != NULL)
+		gate_resized();
+}
+
+static void
+gate_go(void)
+{
+	const char *name, *wrong;
+	struct account a;
+	bool good;
+	int i;
+
+	if (welcome) {
+		if (!person_read(&form, 0, &a))
+			return;
+		wrong = account_add(&a, form_text(&form, 2), true);
+		if (wrong != NULL) {
+			form_wrong(&form, wrong, 1);
+			return;
+		}
+		name = a.name;
+	} else {
+		name = people[chosen].name;
+		good = shut == GATE_LOCK ? session_check(form_text(&form, 0)) :
+		    account_check(name, form_text(&form, 0));
+		if (!good) {
+			form_forget(&form);
+			form_wrong(&form, "That isn't the right password.", 0);
+			return;
+		}
+	}
+	form_forget(&form);
+	shut = GATE_OPEN;
+	for (i = 0; i < PARTS; i++) {
+		surface_free(parts[i].pic);
+		parts[i].pic = NULL;
+		parts[i].at = (struct rect){ 0 };
+	}
+	output_redraw();
+	opens(name);
+}
+
+void
+gate_key(const struct key *k)
+{
+	if (k->mods & MOD_SUPER)
+		return;
+	if (npeople > 1 && (k->ch == K_UP || k->ch == K_DOWN)) {
+		chosen = (chosen + (k->ch == K_UP ? npeople - 1 : 1)) %
+		    npeople;
+		first = chosen < first ? chosen : chosen >= first + SHOWN ?
+		    chosen - SHOWN + 1 : first;
+		form_forget(&form);
+		form.wrong[0] = '\0';
+	} else if (form_key(&form, k) == FORM_GO)
+		gate_go();
+	if (gate_shut())
+		plate_fit();
+}
+
+static bool
+powers_do(struct surface *s, const struct mouse *m)
+{
+	struct rect one = { 10, 9, 104, 30 }, two = { 122, 9, 104, 30 };
+	int hot = power_ui.hot, active = power_ui.active;
+
+	if (s != NULL)
+		plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
+	ui_begin(&power_ui, s, m, 0, 0, POWERS_W);
+	if (ui_button(&power_ui, one, "Restart", BUTTON_PLAIN))
+		session_power(true);
+	if (ui_button(&power_ui, two, "Shut Down", BUTTON_PLAIN))
+		session_power(false);
+	ui_end(&power_ui);
+	return power_ui.hot != hot || power_ui.active != active;
+}
+
+void
+gate_mouse(const struct mouse *m)
+{
+	int hot = form.ui.hot, active = form.ui.active, high;
+	struct mouse in = *m;
+
+	if (shut == GATE_LOGIN) {
+		in.x = m->x - parts[POWERS].at.x;
+		in.y = m->y - parts[POWERS].at.y;
+		if (powers_do(NULL, &in))
+			parts[POWERS].dirty = true;
+	}
+	in.x = m->x - parts[PLATE].at.x;
+	in.y = m->y - parts[PLATE].at.y;
+	if (plate_do(NULL, &in, &high) == FORM_GO)
+		gate_go();
+	if (gate_shut() && (m->what == MOUSE_DOWN || m->what == MOUSE_UP ||
+	    form.ui.hot != hot || form.ui.active != active))
+		plate_fit();
+}
+
+int
+gate_step(void)
+{
+	time_t now = time(NULL);
+	struct tm *tm = localtime(&now);
+	char str[16];
+	bool caps;
+
+	if (tm == NULL)
+		return 1000;
+	strftime(str, sizeof(str), settings.clock_24 ? "%H:%M" : "%I:%M %p",
+	    tm);
+	if (strcmp(str, time_text) != 0) {
+		memcpy(time_text, str, sizeof(str));
+		strftime(date_text, sizeof(date_text), "%A, %B %e", tm);
+		parts[TIME].dirty = true;
+	}
+	input_mods(&caps);
+	if (caps != caps_shown && parts[PLATE].pic != NULL) {
+		caps_shown = caps;
+		plate_fit();
+	}
+	return 1000;
+}
+
+bool
+gate_needs_paint(void)
+{
+	int i;
+
+	for (i = 0; gate_shut() && i < PARTS; i++)
+		if (parts[i].pic != NULL && parts[i].dirty)
+			return true;
+	return false;
+}
+
+static void
+time_paint(struct surface *s)
+{
+	const char *str = time_text[0] == '0' ? time_text + 1 : time_text;
+	int big = 52, x = (s->w - text_width(str, big, TEXT_BOLD)) / 2;
+	int dx = (s->w - text_width(date_text, 18, TEXT_BOLD)) / 2;
+
+	surface_erase(s, (struct rect){ 0, 0, s->w, s->h });
+	text(s, x + 1, 57, str, big, TEXT_BOLD, 0x90000000);
+	text(s, x, 55, str, big, TEXT_BOLD, 0xffffffff);
+	text(s, dx + 1, 87, date_text, 18, TEXT_BOLD, 0x90000000);
+	text(s, dx, 86, date_text, 18, TEXT_BOLD, 0xffffffff);
+}
+
+void
+gate_paint(void)
+{
+	int i, high;
+
+	for (i = 0; gate_shut() && i < PARTS; i++) {
+		struct part *p = &parts[i];
+		struct rect all = { 0, 0, p->at.w, p->at.h };
+
+		if (p->pic == NULL || !p->dirty)
+			continue;
+		p->dirty = false;
+		if (i == TIME)
+			time_paint(p->pic);
+		else {
+			if (i == PLATE)
+				plate_do(p->pic, NULL, &high);
+			else
+				powers_do(p->pic, NULL);
+			round_cut(p->pic, all, corner(), corner());
+			round_line(p->pic, all, corner(), corner(), 1,
+			    theme.frame);
+		}
+		surface_touched(p->pic, all);
+		damage(p->at);
+	}
+}
+
+void
+gate_draw(struct surface *s)
+{
+	int i;
+
+	for (i = 0; i < PARTS; i++) {
+		if (parts[i].pic == NULL)
+			continue;
+		if (i != TIME)
+			box_shadow(s, parts[i].at, i == PLATE ? 18 : 7, 255);
+		blit(s, parts[i].pic, (struct rect){ 0, 0, parts[i].at.w,
+		    parts[i].at.h }, parts[i].at.x, parts[i].at.y);
+	}
+}
+
+/* ---- Small windows ---- */
+
+enum { FORM_W = 380 };
+
+struct about {
+	struct form form;
+	bool person;		/* a new one, or else a new password */
+};
+
+static int
+about_do(struct window *w, struct surface *s, const struct mouse *m)
+{
+	struct about *a = w->data;
+	int end, what;
+
+	a->form.ui.w = w;
+	what = form_do(&a->form, s, m, 18, 12, w->w - 36, window_focused(w),
+	    &end);
+	if (s == NULL && w->h != end + 18)
+		window_fit(w, w->w, end + 18);
+	return what;
+}
+
+static bool
+person_go(struct form *f)
+{
+	struct account new;
+	const char *wrong;
+
+	if (!person_read(f, 0, &new))
+		return false;
+	wrong = session_add(form_text(f, 4), &new, form_text(f, 2), f->checked);
+	if (wrong != NULL) {
+		form_wrong(f, wrong, strncmp(wrong, "Your", 4) == 0 ? 4 : 1);
+		return false;
+	}
+	toast("%s can log in now", new.full);
+	return true;
+}
+
+static bool
+password_go(struct form *f)
+{
+	const char *wrong;
+
+	if (form_text(f, 1)[0] == '\0')
+		form_wrong(f, "Choose a password.", 1);
+	else if (strlen(form_text(f, 1)) >= SECRET_SIZE)
+		form_wrong(f, "The password is too long.", 1);
+	else if (strcmp(form_text(f, 1), form_text(f, 2)) != 0)
+		form_wrong(f, "The two passwords aren't the same.", 2);
+	else if ((wrong = session_password(form_text(f, 0), form_text(f,
+	    1))) != NULL)
+		form_wrong(f, wrong, 0);
+	else {
+		toast("You have a new password");
+		return true;
+	}
+	return false;
+}
+
+/* What a key or the mouse has asked for */
+static void
+about_answer(struct window *w, int what)
+{
+	struct about *a = w->data;
+
+	if (what == FORM_CANCEL || (what == FORM_GO && (a->person ? person_go(
+	    &a->form) : password_go(&a->form)))) {
+		window_close(w);
+		return;
+	}
+	window_dirty(w);
+	about_do(w, NULL, NULL);	/* it may be higher now */
+}
+
+static void
+about_paint(struct window *w, struct surface *s)
+{
+	plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
+	about_do(w, s, NULL);
+}
+
+static void
+about_mouse(struct window *w, const struct mouse *m)
+{
+	int what = about_do(w, NULL, m);
+
+	if (m->what == MOUSE_DOWN || m->what == MOUSE_UP)
+		about_answer(w, what);
+}
+
+static void
+about_key(struct window *w, const struct key *k)
+{
+	about_answer(w, form_key(&((struct about *)w->data)->form, k));
+}
+
+static void
+about_closed(struct window *w)
+{
+	forget(w->data, sizeof(struct about));
+	free(w->data);
+}
+
+static const struct app about_app = {
+	.icon = ICON_SETTINGS, .paint = about_paint, .key = about_key,
+	.mouse = about_mouse, .closed = about_closed,
+};
+
+static void
+about_window(struct about *a, const char *title)
+{
+	struct window *w;
+	int end;
+
+	form_do(&a->form, NULL, NULL, 18, 12, FORM_W - 36, true, &end);
+	w = window_new(&about_app, a, title, FORM_W, end + 18);
+	if (w == NULL) {
+		free(a);
+		return;
+	}
+	w->fixed = true;
+	window_center(w);
+}
+
+void
+password_open(void)
+{
+	struct about *a = calloc(1, sizeof(*a));
+
+	if (a == NULL)
+		return;
+	a->form.name = a->form.full = -1;
+	form_add(&a->form, "The password you have now", true);
+	form_add(&a->form, "New password", true);
+	form_add(&a->form, "The new one again", true);
+	a->form.button = "Change It";
+	a->form.cancel = "Cancel";
+	about_window(a, "Change Password");
+}
+
+void
+person_open(void)
+{
+	struct about *a = calloc(1, sizeof(*a));
+
+	if (a == NULL)
+		return;
+	a->person = true;
+	form_add(&a->form, "Their name", false);
+	form_add(&a->form, "User name", false);
+	form_add(&a->form, "Password", true);
+	form_add(&a->form, "The same password again", true);
+	form_add(&a->form, "Your own password", true);
+	a->form.full = 0;
+	a->form.name = 1;
+	a->form.check = "Can change the system";
+	a->form.button = "Add";
+	a->form.cancel = "Cancel";
+	about_window(a, "Add a Person");
+}

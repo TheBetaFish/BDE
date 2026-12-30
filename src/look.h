@@ -52,6 +52,7 @@ struct field {
 	char text[1024];
 	int at;			/* where the cursor is, in bytes */
 	bool all;		/* all of it is selected */
+	bool hidden;		/* it's a password */
 };
 void field_set(struct field *f, const char *text);
 bool field_key(struct field *f, const struct key *k);	/* true if changed */

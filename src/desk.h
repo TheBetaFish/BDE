@@ -221,7 +221,7 @@ void calculator_open(void);
 void monitor_open(void);
 void mines_open(void);
 enum { PAGE_BACKGROUND, PAGE_LOOK, PAGE_WINDOWS, PAGE_BAR, PAGE_INPUT,
-	PAGE_TERMINAL };
+	PAGE_TERMINAL, PAGE_ACCOUNTS };
 
 /* Dialogs. The id is passed on, so that nothing refers to a closed window. */
 void ask_open(const char *question, const char *button, void (*yes)(void));
@@ -289,6 +289,10 @@ void desk_settings(void);	/* they have changed */
 void desk_leave(void (*then)(void));
 void desk_quit(void);
 void desk_end(void);		/* without asking about unsaved work */
+
+/* Nothing can be done until someone logs in, or the user is back. */
+void desk_login(void (*open)(const char *name));
+void desk_lock(void);
 
 void desk_run(void);
 void run(char *const argv[]);

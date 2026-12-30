@@ -11,6 +11,7 @@
 
 #include "look.h"
 #include "programs.h"
+#include "session.h"
 
 /* The logo and the icons, put into the program as they are. */
 __asm__(
@@ -86,20 +87,46 @@ run(char *const argv[])
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: bryair-desktop [-s WIDTHxHEIGHT] "
+	fprintf(stderr, "usage: bryair-desktop [-l] [-s WIDTHxHEIGHT] "
 	    "[-t script]\n");
 	exit(2);
+}
+
+static char login_name[NAME_SIZE];
+
+static void
+logged_in(const char *name)
+{
+	snprintf(login_name, sizeof(login_name), "%s", name);
+	desk_end();
+}
+
+/* The login screen. It looks as a new desktop does, and it's root, so it
+ * doesn't take more of the computer into use than it needs. */
+static const char *
+login(void)
+{
+	settings.gpu = 0;
+	if (!output_console())
+		return NULL;
+	desk_login(logged_in);
+	desk_run();
+	output.close();
+	return login_name;
 }
 
 int
 main(int argc, char *argv[])
 {
 	int w = 1280, h = 800, opt;
+	bool first = false;
 	const char *script = NULL;
 
-	while ((opt = getopt(argc, argv, "s:t:")) != -1) {
+	while ((opt = getopt(argc, argv, "ls:t:")) != -1) {
 		if (opt == 't')
 			script = optarg;
+		else if (opt == 'l')
+			first = true;
 		else if (opt != 's' || sscanf(optarg, "%dx%d", &w, &h) != 2 ||
 		    w < 640 || h < 400 || w > 8192 || h > 8192)
 			usage();
@@ -113,8 +140,18 @@ main(int argc, char *argv[])
 		die("the icons can't be read");
 	signal(SIGCHLD, SIG_IGN);	/* nobody waits for them */
 	signal(SIGPIPE, SIG_IGN);
+	if (first && script == NULL) {
+		settings_reset();
+		theme_update();
+		return session_manage(argv[0], login);
+	}
+	session_start();
 	settings_load();
 	programs_start(argv[0]);
+	if (script != NULL && first) {
+		accounts_pretend(false);
+		desk_login(session_pretend);
+	}
 	if (script != NULL)
 		output_test(script, w, h);
 	else if (!output_wayland(w, h) && !output_console())

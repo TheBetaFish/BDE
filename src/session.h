@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: 0BSD */
+/*
+ * On bryairBSD the desktop runs as the user who logged in, and a part of it
+ * that's still root waits for the few things that only root can do: opening
+ * keyboards and mice, turning the computer off, and what's about accounts.
+ */
+#ifndef SESSION_H
+#define SESSION_H
+
+#include "accounts.h"
+
+/* From the desktop's side */
+void session_start(void);
+void session_pretend(const char *name);		/* for tests */
+bool session_here(void);
+const struct account *session_who(void);
+int session_device(int number);		/* /dev/input/eventN, or -1 */
+void session_power(bool restart);
+/* Is this the user's password? After a wrong one, the next answer is slow. */
+bool session_check(const char *password);
+/* What went wrong with these, or NULL */
+const char *session_password(const char *old, const char *password);
+const char *session_add(const char *mine, const struct account *a,
+    const char *password, bool manages);
+
+/* The part that's root. "login" shows the login screen and gives back who it
+ * is, or NULL. It's called in a process of its own. */
+int session_manage(const char *program, const char *(*login)(void));
+
+#endif

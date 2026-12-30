@@ -4,12 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gate.h"
 #include "look.h"
 #include "programs.h"
+#include "session.h"
 #include "wall.h"
 
 enum { SIDE = 172, WIDE = SIDE + 536, LEAST = 252, THUMB_W = 158,
-	THUMB_H = 99, PAGES = 6 };
+	THUMB_H = 99, PAGES = 7 };
 
 static const struct {
 	const char *name;
@@ -18,7 +20,15 @@ static const struct {
 	{ "Background", ICON_PICTURE }, { "Look", ICON_BRUSH },
 	{ "Windows", ICON_COPY }, { "Bar and Clock", ICON_COMPUTER },
 	{ "Mouse and Keys", ICON_SETTINGS }, { "Terminal", ICON_TERMINAL },
+	{ "Accounts", ICON_HOME },
 };
+
+/* Accounts are only there for someone who has logged in. */
+static int
+npages(void)
+{
+	return session_here() ? PAGES : PAGES - 1;
+}
 
 struct config {
 	int page, tall;
@@ -351,6 +361,36 @@ page_terminal(struct ui *u)
 	return changed;
 }
 
+static void
+page_accounts(struct ui *u)
+{
+	const struct account *who = session_who();
+	char line[200];
+	int half = (u->width - 10) / 2;
+
+	ui_heading(u, "You");
+	snprintf(line, sizeof(line), "%s, with the user name %s", who->full,
+	    who->name);
+	ui_label(u, line, 34);
+	u->y += 38;
+	if (ui_button(u, (struct rect){ u->x, u->y, half, 30 },
+	    "Change Password", BUTTON_PLAIN))
+		password_open();
+	if (ui_button(u, (struct rect){ u->x + half + 10, u->y, half, 30 },
+	    "Lock the Screen", BUTTON_PLAIN))
+		desk_lock();
+	u->y += 40;
+	ui_heading(u, "Others");
+	if (u->s != NULL)
+		steel_text(u->s, u->x, u->y + 21, "Everyone has files, settings "
+		    "and a password of their own.", 14, 0, theme.ink);
+	u->y += 38;
+	if (ui_button(u, (struct rect){ u->x, u->y, half, 30 },
+	    "Add a Person", BUTTON_PLAIN))
+		person_open();
+	u->y += 34;
+}
+
 /* Lay out the page, and draw it or handle the mouse. */
 static void
 page_do(struct window *w, struct surface *s, const struct mouse *m)
@@ -381,6 +421,9 @@ page_do(struct window *w, struct surface *s, const struct mouse *m)
 	case PAGE_TERMINAL:
 		changed = page_terminal(u);
 		break;
+	case PAGE_ACCOUNTS:
+		page_accounts(u);
+		break;
 	}
 	c->tall = u->y + off + 8;
 	ui_end(u);
@@ -410,7 +453,7 @@ config_paint(struct window *w, struct surface *s)
 	scroll_draw(s, &c->scroll, page_track(w));
 	s->clip = all;
 	fill(s, list, theme.paper);
-	for (i = 0; i < PAGES; i++) {
+	for (i = 0; i < npages(); i++) {
 		struct rect r = page_row(i);
 		bool on = i == c->page;
 
@@ -448,7 +491,7 @@ config_page(struct window *w, int page)
 {
 	struct config *c = w->data;
 
-	if (page < 0 || page >= PAGES || page == c->page)
+	if (page < 0 || page >= npages() || page == c->page)
 		return;
 	c->page = page;
 	c->scroll = (struct scroll){ 0 };
@@ -479,7 +522,7 @@ config_mouse(struct window *w, const struct mouse *m)
 	if (m->x < SIDE && c->ui.active == 0) {
 		if (m->what != MOUSE_DOWN || m->button != 1)
 			return;
-		for (i = 0; i < PAGES; i++)
+		for (i = 0; i < npages(); i++)
 			if (rect_has(page_row(i), m->x, m->y))
 				config_page(w, i);
 		if (rect_has((struct rect){ 0, w->h - 30, SIDE - 5, 28 },

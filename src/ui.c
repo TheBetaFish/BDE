@@ -68,6 +68,8 @@ field_key(struct field *f, const struct key *k)
 		return false;
 	}
 	if (ctrl && (k->plain == 'c' || k->plain == 'x')) {
+		if (f->hidden)
+			return false;
 		if (len > 0)
 			clipboard_set(strdup(f->text));
 		if (k->plain == 'c')
@@ -111,21 +113,41 @@ field_key(struct field *f, const struct key *k)
 	return false;
 }
 
+enum { MOST_DOTS = 300, DOT_SIZE = 24 };
+
+/* What a field shows: a password is only dots. */
+static const char *
+shown(const struct field *f)
+{
+	static char dots[MOST_DOTS * 3 + 1];
+	size_t n;
+
+	if (!f->hidden)
+		return f->text;
+	n = strlen(f->text);
+	n = n > MOST_DOTS ? MOST_DOTS : n;
+	dots[n * 3] = '\0';
+	while (n-- > 0)
+		memcpy(dots + n * 3, "\342\200\242", 3);
+	return dots;
+}
+
 static int
-width_to(const char *s, int n)
+width_to(const struct field *f, int n)
 {
 	char part[1024];
 
-	memcpy(part, s, n);
+	n = f->hidden ? (n > MOST_DOTS ? MOST_DOTS : n) * 3 : n;
+	memcpy(part, shown(f), n);
 	part[n] = '\0';
-	return text_width(part, 14, 0);
+	return text_width(part, f->hidden ? DOT_SIZE : 14, 0);
 }
 
 /* The text moves left when the cursor would be out of sight. */
 static int
 field_shift(const struct field *f, struct rect r)
 {
-	int x = width_to(f->text, f->at), room = r.w - 20;
+	int x = width_to(f, f->at), room = r.w - 20;
 
 	return x > room ? x - room : 0;
 }
@@ -137,7 +159,7 @@ field_click(struct field *f, struct rect r, int x)
 
 	x += field_shift(f, r) - r.x - 9;
 	for (;;) {
-		int d = abs(width_to(f->text, at) - x);
+		int d = abs(width_to(f, at) - x);
 
 		if (d < least) {
 			least = d;
@@ -167,11 +189,12 @@ field_draw(struct surface *s, struct rect r, const struct field *f,
 	if (f->text[0] == '\0' && hint != NULL)
 		text(s, x + 2, y, hint, 14, 0, theme.soft);
 	if (f->all && active)
-		fill(s, (struct rect){ x - 1, r.y + 4, text_width(f->text, 14,
-		    0) + 2, r.h - 8 }, theme.hover);
-	text(s, x - shift, y, f->text, 14, 0, theme.ink);
+		fill(s, (struct rect){ x - 1, r.y + 4, width_to(f, (int)
+		    strlen(f->text)) + 2, r.h - 8 }, theme.hover);
+	text(s, x - shift, f->hidden ? y + 4 : y, shown(f), f->hidden ? DOT_SIZE :
+	    14, 0, theme.ink);
 	if (active && !f->all)
-		fill(s, (struct rect){ x - shift + width_to(f->text, f->at),
+		fill(s, (struct rect){ x - shift + width_to(f, f->at),
 		    r.y + 5, 2, r.h - 10 }, theme.accent);
 	s->clip = clip;
 }
@@ -327,7 +350,8 @@ ui_end(struct ui *u)
 {
 	if (u->m != NULL && u->m->what == MOUSE_UP)
 		u->active = 0;
-	if (u->hot != u->was_hot || u->active != u->was_active)
+	if (u->w != NULL && (u->hot != u->was_hot || u->active !=
+	    u->was_active))
 		window_dirty(u->w);
 }
 

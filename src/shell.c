@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "programs.h"
+#include "session.h"
 #include "shell.h"
 #include "wall.h"
 
@@ -43,17 +44,8 @@ static void set_bar(void) { settings_open(PAGE_BAR); }
 static void set_input(void) { settings_open(PAGE_INPUT); }
 static void set_terminal(void) { settings_open(PAGE_TERMINAL); }
 
-static void
-power_off(void)
-{
-	run((char *const[]){ "/sbin/shutdown", "-p", "now", NULL });
-}
-
-static void
-restart(void)
-{
-	run((char *const[]){ "/sbin/shutdown", "-r", "now", NULL });
-}
+static void power_off(void) { session_power(false); }
+static void restart(void) { session_power(true); }
 
 static void leave_power_off(void) { desk_leave(power_off); }
 static void leave_restart(void) { desk_leave(restart); }
@@ -84,11 +76,16 @@ static const struct program others[] = {
 	    "speed scroll repeat" },
 	{ "Terminal Settings", ICON_SETTINGS, set_terminal, "font colors" },
 	{ "Take a Screenshot", ICON_CAMERA, screenshot, "picture screen" },
-	{ "Quit the Desktop", ICON_QUIT, desk_quit, "exit log out leave" },
+	/* A session has the first and the third of these, and the desktop has
+	 * the second when it was started by hand. */
+	{ "Lock the Screen", ICON_COMPUTER, desk_lock, "away" },
+	{ "Quit the Desktop", ICON_QUIT, desk_quit, "exit leave" },
+	{ "Log Out", ICON_QUIT, desk_quit, "exit quit leave" },
 	{ "Restart", ICON_RESTART, ask_restart, "reboot" },
 	{ "Shut Down", ICON_POWER, ask_power_off, "power off turn" },
 };
-enum { OTHERS = sizeof(others) / sizeof(*others), POWERS = 3 };
+enum { OTHERS = sizeof(others) / sizeof(*others), POWERS = 3,
+	LOG_OUT = OTHERS - POWERS, QUIT = LOG_OUT - 1, LOCK = QUIT - 1 };
 
 /* ---- Things that open over the windows ---- */
 
@@ -699,7 +696,11 @@ matches(const struct program *p, const char *find)
 static bool
 other_shown(int i)
 {
-	return i < OTHERS - 2 || output.real;
+	if (i == LOG_OUT || i == LOCK)
+		return session_here();
+	if (i == QUIT)
+		return !session_here();
+	return i < LOG_OUT || output.real;
 }
 
 static void
@@ -807,7 +808,8 @@ menu_paint(struct surface *s)
 		    theme.soft);
 	well_draw(s, list);
 	if (menu.foot >= 0)
-		steel_text(s, 10, s->h - MENU_FOOT + 25, foot_names[menu.foot],
+		steel_text(s, 10, s->h - MENU_FOOT + 25, menu.foot == 1 &&
+		    session_here() ? "Log Out" : foot_names[menu.foot],
 		    14, 0, theme.soft);
 	else if (user != NULL && text_width(user, 14, TEXT_BOLD) < 120)
 		steel_text(s, 10, s->h - MENU_FOOT + 25, user, 14, TEXT_BOLD,
@@ -859,7 +861,8 @@ menu_start(const struct program *p)
 static void
 menu_foot(int i)
 {
-	menu_start(i == 0 ? &programs[7] : &others[OTHERS - POWERS + i - 1]);
+	menu_start(i == 0 ? &programs[7] : &others[i == 1 && !session_here() ?
+	    QUIT : LOG_OUT + i - 1]);
 }
 
 static void

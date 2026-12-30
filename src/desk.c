@@ -10,9 +10,11 @@
 #include <unistd.h>
 
 #include "clients.h"
+#include "gate.h"
 #include "gpu.h"
 #include "keys.h"
 #include "serve.h"
+#include "session.h"
 #include "shell.h"
 #include "wall.h"
 
@@ -1249,10 +1251,15 @@ compose_windows(struct rect r, int top)
 static void
 compose(struct rect r)
 {
+	bool behind = gate_shut();	/* nothing of the windows is seen */
 	int i;
 
-	compose_windows(r, nwindows - 1);
+	compose_windows(r, behind ? -1 : nwindows - 1);
 	screen->clip = r;
+	if (behind) {
+		gate_draw(screen);
+		goto pointer;
+	}
 	for (i = 0; i < GHOSTS; i++)
 		if (ghosts[i].pic != NULL)
 			picture_draw(ghosts[i].pic, ghosts[i].motion.at,
@@ -1272,6 +1279,7 @@ compose(struct rect r)
 		    << 24 | (theme.accent_top & 0xffffff));
 	}
 	shell_draw(screen);
+pointer:
 	if (own_pointer && !no_pointer) {
 		if (own_pic != NULL)
 			blit_stretched(screen, own_pic, pointer_rect(), 255);
@@ -1537,6 +1545,7 @@ render(int64_t now)
 			if (stack[i]->dirty || stack[i]->frame_dirty)
 				window_paint(stack[i]);
 	shell_paint();
+	gate_paint();
 	if (screen->far)
 		windows_flatten();
 	for (i = 0; i < damaged.n; i++)
@@ -1562,7 +1571,8 @@ render_needed(void)
 		if (!stack[i]->minimized && (stack[i]->dirty ||
 		    stack[i]->frame_dirty))
 			return true;
-	return damaged.n > 0 || moving() || shell_needs_paint();
+	return damaged.n > 0 || moving() || shell_needs_paint() ||
+	    gate_needs_paint();
 }
 
 /* ---- The mouse ---- */
@@ -1669,6 +1679,13 @@ pointer_changed(void)
 		set_pointer(HIT_NONE, NULL);
 }
 
+static void
+gate_send(enum mouse_what what, int button)
+{
+	gate_mouse(&(struct mouse){ .what = what, .button = button,
+	    .x = (int)mouse_x, .y = (int)mouse_y, .clicks = 1, .mods = mods });
+}
+
 /* Find out what is under the pointer. */
 static void
 look_under(void)
@@ -1679,7 +1696,9 @@ look_under(void)
 
 	if (drag != NULL)
 		return;
-	if (grab != NULL && !shell_open()) {
+	if (gate_shut())
+		;	/* nobody gets it */
+	else if (grab != NULL && !shell_open()) {
 		w = grab;	/* it keeps the mouse */
 		hit = HIT_INSIDE;
 	} else if (!shell_point(x, y)) {
@@ -1804,6 +1823,10 @@ input_at(float x, float y)
 	mouse_x = x;
 	mouse_y = y;
 	damage(pointer_rect());
+	if (gate_shut()) {
+		gate_send(MOUSE_MOVE, 0);
+		return;
+	}
 	if (drag != NULL) {
 		drag_to((int)x, (int)y);
 		return;
@@ -2042,7 +2065,9 @@ input_button(int code, bool down)
 		return;
 	held[code] = down;
 	super_alone = false;
-	if (down)
+	if (gate_shut())
+		gate_send(down ? MOUSE_DOWN : MOUSE_UP, button);
+	else if (down)
 		press(button);
 	else
 		release(button);
@@ -2051,6 +2076,8 @@ input_button(int code, bool down)
 void
 input_wheel(float steps)
 {
+	if (gate_shut())
+		return;
 	look_under();
 	steps *= powf(1.32f, settings.scroll_speed - 5);
 	if (settings.natural)
@@ -2105,6 +2132,9 @@ shortcut(const struct key *k)
 		break;
 	case 'd':
 		show_desktop();
+		break;
+	case 'l':
+		desk_lock();
 		break;
 	case 'q': case 'w':
 		if (w != NULL)
@@ -2187,6 +2217,11 @@ type_key(int code, bool again)
 {
 	struct key k = key_from_code(code, mods, caps);
 
+	if (gate_shut()) {
+		if (k.ch != 0 && k.ch != K_SUPER)
+			gate_key(&k);
+		return;
+	}
 	if (k.ch == K_SUPER || (k.ch == 0 && wants_codes() == NULL) ||
 	    (k.ch != 0 && (shortcut(&k) || shell_key(&k))))
 		return;
@@ -2221,6 +2256,8 @@ input_key(int code, bool down)
 		for (i = 1; i < 256; i++)
 			if (held[i])
 				mods |= key_modifier(i);
+		if (gate_shut())
+			return;
 		if (!(mods & MOD_ALT))
 			switcher_done();
 		if (mod == MOD_SUPER && !down && super_alone)
@@ -2241,7 +2278,10 @@ input_key(int code, bool down)
 	super_alone = false;
 	if (code == 58) {
 		caps = !caps;
-		code_typed(code);
+		if (gate_shut())
+			gate_step();
+		else
+			code_typed(code);
 		return;
 	}
 	repeat_code = code;
@@ -2307,6 +2347,37 @@ screenshot(void)
 		toast("The picture can't be saved in %s", folder);
 }
 
+/* ---- Nobody is here ---- */
+
+void
+desk_login(void (*open)(const char *name))
+{
+	gate_begin(GATE_LOGIN, open);
+}
+
+static void
+unlocked(const char *name)
+{
+	(void)name;
+	input_lost();
+	look_under();
+}
+
+void
+desk_lock(void)
+{
+	if (!session_here() || gate_shut())
+		return;
+	/* Whoever comes back finds no key held and no menu open. */
+	input_lost();
+	shell_close();
+	hover_window = NULL;
+	hover_hit = HIT_NONE;
+	set_pointer(HIT_NONE, NULL);
+	gate_begin(GATE_LOCK, unlocked);
+	output_redraw();
+}
+
 /* Put the windows where they fit after the screen or the bar changed. */
 static void
 windows_fit(void)
@@ -2353,6 +2424,7 @@ output_resized(int w, int h)
 	wall_fit(w, h);
 	shell_resized();
 	windows_fit();
+	gate_resized();
 	serve_resized();
 	if (mouse_x > w - 1)
 		mouse_x = w - 1;
@@ -2479,8 +2551,11 @@ desk_run(void)
 	if (settings.gpu)
 		card_change(true);
 	shell_start();
-	clients_start();
-	serve_start();
+	/* There are no apps on the login screen. */
+	if (!gate_shut()) {
+		clients_start();
+		serve_start();
+	}
 	output_resized(output.w, output.h);
 	input_at(output.w / 2.0f, output.h / 2.0f);
 
@@ -2516,6 +2591,8 @@ desk_run(void)
 			settings_save();
 		}
 		wait = sooner(wait, now + shell_timeout(now), now);
+		if (gate_shut())
+			wait = sooner(wait, now + gate_step(), now);
 		if (render_needed() && output.ready()) {
 			if (now >= next_frame) {
 				render(now);

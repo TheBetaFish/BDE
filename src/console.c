@@ -2,6 +2,7 @@
 /* The real screen on bryairBSD: the console's framebuffer, and the mice and
  * keyboards that the kernel offers as /dev/input/event*. */
 #include "desk.h"
+#include "session.h"
 
 #ifdef __FreeBSD__
 
@@ -161,7 +162,12 @@ device_open(int number)
 	if (ndevices == MAXDEVICES)
 		return;
 	snprintf(path, sizeof(path), "/dev/input/event%d", number);
-	d.fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (session_here()) {
+		if (access(path, F_OK) < 0)
+			return;
+		d.fd = session_device(number);
+	} else
+		d.fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (d.fd < 0)
 		return;
 	ioctl(d.fd, EVIOCGBIT(0, sizeof(types)), types);
