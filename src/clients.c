@@ -7,11 +7,6 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/un.h>
-
-#ifdef __FreeBSD__
-#include <sys/ucred.h>
-#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -24,27 +19,20 @@
 
 #include "../lib/bde-wire.h"
 #include "clients.h"
+#include "link.h"
 #include "shell.h"
 
-enum { MOST_WINDOWS = 32, MOST_FDS = 64, QUEUE_MOST = 32 << 20,
-	TEXT_MOST = 16 << 20, PATIENCE = 4000 };
+enum { MOST_WINDOWS = 32, TEXT_MOST = 16 << 20, PATIENCE = 4000 };
 
 struct client {
-	int fd;
+	struct link link;
 	char name[64];
-	bool greeted, broken;
+	bool greeted;
 	uint8_t in[WIRE_MOST + 4];
 	size_t nin;
-	uint8_t *out;		/* what's still to be sent */
-	size_t nout, room, sent;
 	size_t last_move;	/* where the last message is, if it's a move
 				 * of the mouse; or 0 */
 	unsigned move_window;
-	struct {
-		size_t at;	/* goes along with this byte */
-		int fd;
-	} fds[MOST_FDS];
-	int nfds;
 	uint32_t pinged, ponged;
 	char *copied;		/* the pieces so far */
 	size_t ncopied;
@@ -88,32 +76,6 @@ _Static_assert(MOUSE_DOWN == 0 && MOUSE_UP == 1 && MOUSE_MOVE == 2 &&
 
 /* ---- Sending ---- */
 
-static bool
-out_room(struct client *c, size_t more)
-{
-	size_t room = c->room;
-	uint8_t *p;
-
-	if (c->broken)
-		return false;
-	if (c->nout + more <= room)
-		return true;
-	if (c->nout + more > QUEUE_MOST) {
-		c->broken = true;	/* it doesn't read */
-		return false;
-	}
-	while (room < c->nout + more)
-		room = room > 0 ? room * 2 : 4096;
-	p = realloc(c->out, room);
-	if (p == NULL) {
-		c->broken = true;
-		return false;
-	}
-	c->out = p;
-	c->room = room;
-	return true;
-}
-
 static void
 send_message(struct client *c, uint16_t what, uint32_t window,
     const uint32_t *v, int n, const char *str, size_t length)
@@ -124,27 +86,28 @@ send_message(struct client *c, uint16_t what, uint32_t window,
 
 	if (str != NULL)
 		size += 4 + (length + 3) / 4 * 4;
-	if (c == NULL || !out_room(c, size))
+	if (c == NULL || !link_room(&c->link, size))
 		return;
 	/* Only the last of many moves matters. */
 	if (what == WIRE_MOUSE && v[0] == MOUSE_MOVE) {
-		if (c->last_move > c->sent && c->move_window == window)
-			c->nout = c->last_move;
-		c->last_move = c->nout;
+		if (c->last_move > c->link.sent && c->move_window == window)
+			c->link.nout = c->last_move;
+		c->last_move = c->link.nout;
 		c->move_window = window;
 	} else
 		c->last_move = 0;
 	head.size = (uint16_t)size;
-	memset(c->out + c->nout, 0, size);
-	memcpy(c->out + c->nout, &head, sizeof(head));
+	memset(c->link.out + c->link.nout, 0, size);
+	memcpy(c->link.out + c->link.nout, &head, sizeof(head));
 	if (n > 0)
-		memcpy(c->out + c->nout + sizeof(head), v, 4 * n);
+		memcpy(c->link.out + c->link.nout + sizeof(head), v, 4 * n);
 	if (str != NULL) {
-		memcpy(c->out + c->nout + sizeof(head) + 4 * n, &len, 4);
-		memcpy(c->out + c->nout + sizeof(head) + 4 * n + 4, str,
-		    length);
+		uint8_t *at = c->link.out + c->link.nout + sizeof(head) + 4 * n;
+
+		memcpy(at, &len, 4);
+		memcpy(at + 4, str, length);
 	}
-	c->nout += size;
+	c->link.nout += size;
 }
 
 #define SEND(c, what, window, ...) \
@@ -154,63 +117,22 @@ send_message(struct client *c, uint16_t what, uint32_t window,
 static void
 send_flush(struct client *c)
 {
-	while (!c->broken && c->sent < c->nout) {
-		union {
-			struct cmsghdr head;
-			char room[CMSG_SPACE(sizeof(int))];
-		} control = { 0 };
-		size_t end = c->nout;
-		struct iovec part;
-		struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1 };
-		ssize_t n;
-		bool with = c->nfds > 0 && c->fds[0].at == c->sent;
-
-		/* Stop before the next message that something goes with. */
-		if (c->nfds > (with ? 1 : 0))
-			end = c->fds[with ? 1 : 0].at;
-		part.iov_base = c->out + c->sent;
-		part.iov_len = end - c->sent;
-		if (with) {
-			struct cmsghdr *h = &control.head;
-
-			m.msg_control = control.room;
-			m.msg_controllen = CMSG_SPACE(sizeof(int));
-			h->cmsg_level = SOL_SOCKET;
-			h->cmsg_type = SCM_RIGHTS;
-			h->cmsg_len = CMSG_LEN(sizeof(int));
-			memcpy(CMSG_DATA(h), &c->fds[0].fd, sizeof(int));
-		}
-		n = sendmsg(c->fd, &m, MSG_DONTWAIT | MSG_NOSIGNAL);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			if (errno != EAGAIN && errno != EWOULDBLOCK &&
-			    errno != ENOBUFS)
-				c->broken = true;
-			return;
-		}
-		if (with) {
-			close(c->fds[0].fd);
-			memmove(c->fds, c->fds + 1, --c->nfds *
-			    sizeof(*c->fds));
-		}
-		c->sent += n;
-	}
-	if (c->sent == c->nout)
-		c->sent = c->nout = c->last_move = 0;
+	link_flush(&c->link);
+	if (c->link.nout == 0)
+		c->last_move = 0;
 }
 
 /* It did something that no app should: tell it, and end it. */
 static void
 refuse(struct client *c, const char *why)
 {
-	if (c->broken)
+	if (c->link.broken)
 		return;
 	fprintf(stderr, "bryair-desktop: %s: %s\n", c->name[0] != '\0' ?
 	    c->name : "an app", why);
 	send_message(c, WIRE_ERROR, 0, NULL, 0, why, strlen(why));
 	send_flush(c);
-	c->broken = true;
+	c->link.broken = true;
 }
 
 static void
@@ -258,13 +180,9 @@ memory_lend(struct window *w)
 	void *px;
 	int fd;
 
-	if (c == NULL || c->broken || w->w <= 0 || w->h <= 0)
+	if (c == NULL || c->link.broken || w->w <= 0 || w->h <= 0)
 		return;
 	r->stale = false;
-	if (c->nfds == MOST_FDS) {
-		c->broken = true;	/* it hasn't read for long */
-		return;
-	}
 	fd = memfd_create("bde-window", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	if (fd < 0 || ftruncate(fd, (off_t)size) < 0 || fcntl(fd, F_ADD_SEALS,
 	    F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) < 0 || (px = mmap(NULL,
@@ -283,13 +201,12 @@ memory_lend(struct window *w)
 	r->owed = false;
 	r->serial++;
 	/* The message has to be in the queue before what goes with it. */
-	if (!out_room(c, sizeof(struct wire_head) + 16)) {
+	if (!link_room(&c->link, sizeof(struct wire_head) + 16) ||
+	    !link_file(&c->link, fd)) {
 		close(fd);
 		return;
 	}
 	c->last_move = 0;
-	c->fds[c->nfds].at = c->nout;
-	c->fds[c->nfds++].fd = fd;
 	SEND(c, WIRE_PICTURE, r->id, r->serial, (uint32_t)r->w,
 	    (uint32_t)r->h, (uint32_t)r->stride * 4);
 }
@@ -419,36 +336,12 @@ client_drop(struct client *c)
 	}
 	if (n > 0)
 		toast("%s has stopped", c->name);
-	for (i = 0; i < c->nfds; i++)
-		close(c->fds[i].fd);
-	close(c->fd);
-	free(c->out);
+	link_close(&c->link);
 	free(c->copied);
 	for (i = 0; i < MAXCLIENTS; i++)
 		if (clients[i] == c)
 			clients[i] = NULL;
 	free(c);
-}
-
-/* The program at the other end; 0 if that's not known */
-static pid_t
-peer(int fd)
-{
-#ifdef __FreeBSD__
-	struct xucred who;
-	socklen_t n = sizeof(who);
-
-	if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, &who, &n) == 0 &&
-	    who.cr_version == XUCRED_VERSION)
-		return who.cr_pid;
-#else
-	struct ucred who;
-	socklen_t n = sizeof(who);
-
-	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) == 0)
-		return who.pid;
-#endif
-	return 0;
 }
 
 static void
@@ -465,10 +358,10 @@ close_anyway(unsigned id, const char *arg)
 	if (r->client == NULL)
 		return;
 	/* Without its windows nobody could end it any more. */
-	pid = peer(r->client->fd);
+	pid = link_peer(&r->client->link);
 	if (pid > 1 && pid != getpid())
 		kill(pid, SIGTERM);
-	r->client->broken = true;
+	r->client->link.broken = true;
 }
 
 /* They may have something to save, so it's up to them. */
@@ -872,18 +765,18 @@ static void
 receive(struct client *c)
 {
 	size_t at = 0;
-	ssize_t n = recv(c->fd, c->in + c->nin, sizeof(c->in) - c->nin,
+	ssize_t n = recv(c->link.fd, c->in + c->nin, sizeof(c->in) - c->nin,
 	    MSG_DONTWAIT);
 
 	if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno ==
 	    EINTR))
 		return;
 	if (n <= 0) {
-		c->broken = true;
+		c->link.broken = true;
 		return;
 	}
 	c->nin += n;
-	while (!c->broken && c->nin - at >= sizeof(struct wire_head)) {
+	while (!c->link.broken && c->nin - at >= sizeof(struct wire_head)) {
 		struct wire_head head;
 		struct reader r;
 
@@ -916,7 +809,6 @@ void
 clients_start(void)
 {
 	const char *in = getenv("XDG_RUNTIME_DIR");
-	struct sockaddr_un a = { .sun_family = AF_UNIX };
 
 	/* A new folder that only this user can look into, so nobody else can
 	 * connect, nor put a socket of theirs in its place. */
@@ -935,17 +827,20 @@ clients_start(void)
 		return;
 	}
 	snprintf(path, sizeof(path), "%s/socket", folder);
-	snprintf(a.sun_path, sizeof(a.sun_path), "%s", path);
-	listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
-	    0);
-	if (listener < 0 || bind(listener, (struct sockaddr *)&a, sizeof(a)) <
-	    0 || listen(listener, 16) < 0) {
+	listener = link_listen(path);
+	if (listener < 0) {
 		fprintf(stderr, "bryair-desktop: apps can't connect: %s\n",
 		    strerror(errno));
 		clients_stop();
 		return;
 	}
 	setenv("BDE_SOCKET", path, 1);
+}
+
+const char *
+clients_folder(void)
+{
+	return folder;
 }
 
 void
@@ -981,7 +876,7 @@ connect_new(void)
 		close(fd);
 		return;
 	}
-	clients[i]->fd = fd;
+	clients[i]->link.fd = fd;
 }
 
 int
@@ -995,12 +890,12 @@ clients_fds(struct pollfd *fds)
 		if (c == NULL)
 			continue;
 		send_flush(c);
-		if (c->broken) {
+		if (c->link.broken) {
 			client_drop(c);
 			continue;
 		}
-		fds[n++] = (struct pollfd){ c->fd, POLLIN | (c->nout > 0 ?
-		    POLLOUT : 0), 0 };
+		fds[n++] = (struct pollfd){ c->link.fd, POLLIN |
+		    (c->link.nout > 0 ? POLLOUT : 0), 0 };
 	}
 	if (listener >= 0)
 		fds[n++] = (struct pollfd){ listener, POLLIN, 0 };
@@ -1020,7 +915,7 @@ clients_dispatch(const struct pollfd *fds, int n)
 			continue;
 		}
 		for (k = 0; k < MAXCLIENTS; k++)
-			if (clients[k] != NULL && clients[k]->fd ==
+			if (clients[k] != NULL && clients[k]->link.fd ==
 			    fds[i].fd) {
 				if (fds[i].revents & ~POLLOUT)
 					receive(clients[k]);

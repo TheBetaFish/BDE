@@ -487,7 +487,7 @@ bar_find(int x, int y)
 	struct rect r = bar_rect();
 	int i;
 
-	if (!rect_has(r, x, y))
+	if (!rect_has(r, x, y) || window_full_now() != NULL)
 		return (struct slot){ 0 };
 	bar_layout();
 	for (i = 0; i < nslots; i++) {
@@ -665,12 +665,12 @@ popup_key(const struct key *k)
 
 /* ---- The menu ---- */
 
-enum { MENU_W = 280, MENU_HEAD = 54, MENU_ROW = 30, MENU_FOOT = 40,
-	MENU_LIST = MENU_HEAD + 40 };
+enum { INSTALLED = 1024, MENU_W = 280, MENU_HEAD = 54, MENU_ROW = 30,
+	MENU_FOOT = 40, MENU_LIST = MENU_HEAD + 40 };
 
 static struct {
 	struct field find;
-	const struct program *found[300];
+	const struct program *found[INSTALLED + 40];
 	int n, hover, foot;
 	int top, rows;		/* the first one shown, and how many */
 } menu;
@@ -706,13 +706,13 @@ static void
 menu_search(void)
 {
 	const char *find = menu.find.text;
-	const struct program *all[300];
+	const struct program *all[INSTALLED + 40];
 	int pass, i, n = 0;
 
 	/* The settings and what's about the computer come last. */
 	for (i = 0; i < nprograms - 2; i++)
 		all[n++] = &programs[i];
-	n += programs_installed(all + n, 256);
+	n += programs_installed(all + n, INSTALLED);
 	for (; i < nprograms; i++)
 		all[n++] = &programs[i];
 	menu.n = menu.top = 0;
@@ -1402,7 +1402,8 @@ shell_draw(struct surface *s)
 	struct rect b = bar_rect();
 	int i;
 
-	blit_opaque(s, bar, (struct rect){ 0, 0, b.w, b.h }, 0, b.y);
+	if (window_full_now() == NULL)
+		blit_opaque(s, bar, (struct rect){ 0, 0, b.w, b.h }, 0, b.y);
 	for (i = 0; i < OVERLAYS; i++) {
 		struct overlay *o = &overlays[i];
 		struct rect at = o->motion.at;

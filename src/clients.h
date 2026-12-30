@@ -11,6 +11,7 @@ enum { MAXCLIENTS = 32 };
 
 void clients_start(void);
 void clients_stop(void);
+const char *clients_folder(void);	/* for sockets; "" if there is none */
 int clients_fds(struct pollfd *fds);		/* room for MAXCLIENTS + 1 */
 void clients_dispatch(const struct pollfd *fds, int n);
 void clients_look(void);			/* the colors have changed */

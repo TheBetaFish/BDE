@@ -16,8 +16,6 @@ extern int nwindows;
 void damage(struct rect r);
 void damage_changes(struct surface *pic, struct rect part, int x, int y);
 struct rect grown(struct rect r, int by);
-void window_minimize(struct window *w);
-void window_toggle_max(struct window *w);
 void window_half(struct window *w, bool right);
 void show_desktop(void);
 int last_used(struct window **list);		/* the last one first */
@@ -26,14 +24,12 @@ int motion_time(int usual);
 void motion_begin(struct motion *m, struct rect from, struct rect to,
     int alpha_from, int alpha_to, int ms);
 bool motion_step(struct motion *m, int64_t now);	/* false at the end */
-void window_menu(struct window *w);
 void box_shadow(struct surface *s, struct rect r, int size, int alpha);
 
 /* From shell.c */
 void shell_start(void);
 void shell_resized(void);
 struct rect bar_rect(void);
-struct rect work_area(void);
 struct rect task_place(struct window *w);
 void bar_changed(void);
 void bar_wallpaper(void);		/* there's another one behind it */

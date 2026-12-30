@@ -3,6 +3,7 @@
 # Uses the desktop without a screen, and checks what came of it.
 prog=${1:-./bryair-desktop}
 dir=$(mktemp -d) || exit 1
+export XDG_DATA_DIRS="$dir/none"	# not the apps of this computer
 trap 'rm -rf "${dir:?}"' EXIT
 mkdir "$dir/home" "$dir/home/alpha" "$dir/home/beta"
 echo "a note" >"$dir/home/note.txt"

@@ -58,6 +58,17 @@ struct app {
 	/* A key that was pressed here is up again. */
 	void (*released)(struct window *, const struct key *);
 	void (*focus)(struct window *, bool on);
+	/* For apps that know keys by their evdev number: all of them, with
+	 * modifiers, instead of the two above; and they repeat them on their
+	 * own. */
+	void (*code)(struct window *, int code, bool down);
+	/* What it shows outside of its window, such as menus: where that is,
+	 * is it at a point, and to draw it. Measured from the app's area. */
+	struct rect (*over)(struct window *);
+	bool (*over_at)(struct window *, int x, int y);
+	void (*over_draw)(struct window *, struct surface *, int x, int y);
+	/* A mouse button was pressed, but not in there. */
+	void (*elsewhere)(struct window *);
 	/* A file to watch, and what to do when it has something to read. */
 	int (*fd)(struct window *);
 	void (*readable)(struct window *);
@@ -91,6 +102,13 @@ struct window {
 	bool fixed;			/* can't be resized */
 	bool text;			/* the pointer is for selecting text */
 	bool above;			/* stays over the others */
+	bool bare;			/* the app draws its frame itself */
+	bool full;			/* covers the bar, too */
+	struct rect before;		/* where it was before that */
+	int pointer;			/* an enum pointer, if not text */
+	struct surface *cursor;		/* a pointer of its own, or NULL */
+	int hot_x, hot_y;		/* what it points with */
+	bool no_cursor;
 	bool minimized, maximized, dying, dirty, frame_dirty;
 	struct rect part;		/* if it's dirty: what of it */
 	int64_t tick_at;		/* 0 is never */
@@ -117,6 +135,22 @@ void window_show(struct window *w);	/* bring it to the front */
 void window_center(struct window *w);	/* over the one used before it */
 void window_fit(struct window *w, int width, int height);	/* a new size */
 void window_tick(struct window *w, int ms);
+/* The app has another size than it was told, and its window follows. */
+void window_sized(struct window *w, int width, int height);
+void window_full(struct window *w, bool on);
+/* Its frame comes or goes. What's in it keeps its size. */
+void window_bare(struct window *w, bool on);
+/* Move or resize it with the mouse button that's down now. */
+enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
+void window_drag(struct window *w, int edges);
+void window_over(struct window *w);	/* what's over it has changed */
+void pointer_changed(void);		/* some window's cursor */
+struct window *window_full_now(void);	/* the one that hides the bar */
+void window_minimize(struct window *w);
+void window_toggle_max(struct window *w);
+void window_menu(struct window *w);
+struct rect window_area(struct window *w);	/* the app's, on the screen */
+struct rect work_area(void);
 void windows_redraw(void);		/* all of them, frames too */
 
 /* Menus that open at the pointer. */
@@ -149,6 +183,7 @@ extern const struct program programs[];
 extern const int nprograms;
 /* The picture of an installed app, or NULL. */
 const struct surface *program_icon(const char *name);
+const struct surface *program_icon_for(const char *kind);
 
 /* A terminal at a folder, or NULL for home; and a program, or NULL. */
 void terminal_open(const char *folder, char *const argv[]);
@@ -227,6 +262,7 @@ void input_where(float *x, float *y);
 void input_button(int code, bool down);
 void input_wheel(float steps);
 void input_key(int code, bool down);
+unsigned input_mods(bool *caps);
 void input_lost(void);		/* no keys and buttons are held any more */
 void output_resized(int w, int h);
 void output_redraw(void);

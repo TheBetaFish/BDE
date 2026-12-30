@@ -4,8 +4,9 @@ The desktop environment of [bryairBSD](https://github.com/TheBetaFish/bryairBSD)
 from scratch in C and released under the Zero Clause BSD license (0BSD): do
 what you like with it, no conditions.
 
-It doesn't use OpenGL, Vulkan, X or any library beyond the system's own. The
-processor draws everything, and all of the following is this project's own code:
+It doesn't use OpenGL, Vulkan, X, libwayland or any library beyond the system's
+own. The processor draws everything, and all of the following is this project's
+own code:
 
 - windows with shadows and animations, which can be moved, resized, snapped to
   halves and quarters of the screen, maximized, minimized and kept above others
@@ -18,8 +19,12 @@ processor draws everything, and all of the following is this project's own code:
 - the apps: a terminal that programs treat as an xterm, Files with a trash, a
   text editor, Paint, a picture viewer, a calculator, a system monitor, Mines
   and the settings
-- a display protocol, so that any other program can open windows here too, with a
-  small C library for it, and a clock, a task list and a snake game that use it
+- a Wayland server, so that programs made for Linux desktops open in it:
+  browsers, and what's made with GTK or Qt. Those that are installed are in the
+  menu.
+- a display protocol of its own, so that any other program can open windows here
+  too, with a small C library for it, and a clock, a task list and a snake game
+  that use it
 
 It's at an early stage. See "What's missing" below.
 
@@ -40,8 +45,8 @@ with it. Built by hand, it takes over the console that it's started from:
     make && ./bryair-desktop
 
 It has to run as root for now, because only root may read the mouse and the
-keyboard. The console has to show pictures and not only text. With UEFI it always
-does. With BIOS it does in bryairBSD's image, but not in a plain FreeBSD.
+keyboard. The console has to show pictures and not only text. With UEFI it
+always does. With BIOS it does in bryairBSD's image, but not in a plain FreeBSD.
 
 ## Making it yours
 
@@ -117,14 +122,39 @@ protocol itself, for those who want to use another language.
 An app that crashes or hangs doesn't take the desktop with it. An app only gets
 the keys and the mouse for its own windows, and can't see what's in others.
 
+## Programs from other desktops
+
+Wayland is a description of what a desktop and its programs say to each other,
+like HTTP is one for browsers and websites. Everybody may write their own. This
+one is in `src/serve.c` and `src/surfaces.c`, and was written from the
+descriptions, without libwayland or parts of another desktop.
+
+Everything that's started here finds it by itself. These have been tried:
+Chromium, the demos of GTK 3 and 4, a Qt 5 program, the terminal foot, a Vulkan
+program that draws with the processor, and BDE itself in one of its own windows.
+
+What it can: windows, with BDE's frame if they don't draw their own; menus;
+parts of windows; mouse, wheel and keys; pointers; copy and paste, also with
+BDE's own apps; maximizing, the full screen; asking to close, and ending what
+doesn't answer.
+
+What it can't yet: dragging things from one program to another; pictures that
+stay on the graphics card, so programs draw with the processor; pasting with the
+middle button; touch screens; writing with an input method. Programs that only
+know X11 don't open at all.
+
+A program can't disturb the others: what it sends is checked, its pictures are
+copied before they're used, and it only gets keys that are meant for it. It is
+disconnected when it breaks the rules.
+
 ## What's missing
 
-- Programs made for X or Wayland, like Firefox, don't know this protocol. They
-  need something in between, which doesn't exist yet.
+- Vulkan and OpenGL with the graphics card, which needs a driver for it first
+- programs made for X11
 - running it as a normal user, and a login screen
 - keyboard layouts other than US, and typing accents (they can be pasted)
 - touchpads that report fingers, more than one screen, changing the resolution
-- sound, network settings, a web browser
+- sound, network settings, a web browser of its own
 - the letters of Chinese, Arabic and many others, and emoji, show as a box
 
 ## How it draws
@@ -175,6 +205,8 @@ about 6% of one core on a screen of 1280x800, 16% on 1920x1080 and 43% on
 | `src/settings.c` | what's chosen |
 | `src/terminal.c`, `src/files.c`, `src/editor.c`, `src/paint.c`, `src/calculator.c`, `src/monitor.c`, `src/mines.c`, `src/config.c`, `src/small.c` | the apps |
 | `src/clients.c`, `src/programs.c` | windows of other programs, and finding them |
+| `src/serve.c`, `src/surfaces.c`, `src/keymap.c` | the Wayland server |
+| `src/link.c` | sockets, for both protocols |
 | `lib/` | the library for apps |
 | `apps/` | apps that use it |
 | `src/console.c` | screen, mouse and keyboard on bryairBSD |

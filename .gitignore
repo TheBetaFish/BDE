@@ -6,3 +6,4 @@ apps/bde-snake
 apps/bde-tasks
 apps/hello
 tests/probe
+tests/way

@@ -4,6 +4,7 @@
 prog=${1:-./bryair-desktop}
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$(mktemp -d) || exit 1
+export XDG_DATA_DIRS="$dir/none"	# not the apps of this computer
 [ -n "$KEEP" ] || trap 'rm -rf "${dir:?}"' EXIT
 mkdir -p "$dir/home/.local/share/bde/apps" "$dir/home2"
 cat >"$dir/home/.local/share/bde/apps/probe.app" <<END

@@ -11,6 +11,7 @@
 
 #include "clients.h"
 #include "keys.h"
+#include "serve.h"
 #include "shell.h"
 #include "wall.h"
 
@@ -35,6 +36,9 @@ static int64_t save_at;
 static struct surface *pointers[POINTER_COUNT];
 static enum pointer pointer;
 static bool no_pointer;
+static bool own_pointer;		/* the one of the app that it's over */
+static struct surface *own_pic;
+static struct rect own_at;
 static struct window *stack[MAXWINDOWS];	/* the last one is on top */
 struct window *tasks[MAXWINDOWS];
 int nwindows;
@@ -66,6 +70,9 @@ static struct motion snap_motion;
 static int64_t click_at;
 static int click_x, click_y, clicks, click_button;
 static char *clipboard;
+
+static void set_pointer(enum hit hit, struct window *w);
+static void window_place(struct window *w, struct rect at);
 
 /* ---- Damage: the parts of the screen that have to be drawn again ---- */
 
@@ -111,11 +118,53 @@ grown(struct rect r, int by)
 	return (struct rect){ r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by };
 }
 
+/* The frame's parts, which some windows don't have */
+static int
+side(const struct window *w)
+{
+	return w->bare || w->full ? 0 : BORDER;
+}
+
+static int
+head(const struct window *w)
+{
+	return w->bare || w->full ? 0 : TITLE;
+}
+
+struct rect
+window_area(struct window *w)
+{
+	return (struct rect){ w->at.x + side(w), w->at.y + head(w), w->w,
+	    w->h };
+}
+
+/* Where nothing shines through, not even at its corners */
+static struct rect
+solid(const struct window *w)
+{
+	return w->maximized || w->full ? w->at : grown(w->at, -14);
+}
+
+void
+window_over(struct window *w)
+{
+	struct rect r;
+
+	if (w->app->over == NULL)
+		return;
+	moved_under = true;
+	r = w->app->over(w);
+	r.x += window_area(w).x;
+	r.y += window_area(w).y;
+	damage(r);
+}
+
 static void
 damage_window(struct window *w)
 {
 	moved_under = true;
 	damage(grown(w->motion.length > 0 ? w->motion.at : w->at, SHADOW));
+	window_over(w);
 }
 
 /* ---- Movement ---- */
@@ -198,6 +247,13 @@ frame_changed(struct window *w)
 	bar_changed();
 }
 
+struct window *
+window_full_now(void)
+{
+	return focused != NULL && focused->full && !focused->minimized &&
+	    !focused->dying ? focused : NULL;
+}
+
 static void
 set_focus(struct window *w)
 {
@@ -218,6 +274,8 @@ set_focus(struct window *w)
 		damage_window(old);
 	if (w != NULL)
 		damage_window(w);
+	if ((old != NULL && old->full) || (w != NULL && w->full))
+		output_redraw();	/* the bar comes or goes */
 }
 
 /* The one that was used last gets the keys. */
@@ -406,12 +464,12 @@ window_place(struct window *w, struct rect at)
 {
 	int width, height;
 
-	if (at.w < w->min_w + 2 * BORDER)
-		at.w = w->min_w + 2 * BORDER;
-	if (at.h < w->min_h + TITLE + BORDER)
-		at.h = w->min_h + TITLE + BORDER;
-	width = at.w - 2 * BORDER;
-	height = at.h - TITLE - BORDER;
+	if (at.w < w->min_w + 2 * side(w))
+		at.w = w->min_w + 2 * side(w);
+	if (at.h < w->min_h + head(w) + side(w))
+		at.h = w->min_h + head(w) + side(w);
+	width = at.w - 2 * side(w);
+	height = at.h - head(w) - side(w);
 	damage_window(w);
 	w->motion.length = 0;
 	w->at = at;
@@ -433,6 +491,8 @@ window_snap(struct window *w, struct rect to)
 
 	if (w->fixed)
 		return;
+	if (w->full)
+		window_full(w, false);
 	if (rect_empty(to)) {
 		if (!w->maximized)
 			return;
@@ -476,8 +536,8 @@ void
 window_fit(struct window *w, int width, int height)
 {
 	struct rect area = work_area(), from = w->motion.length > 0 ?
-	    w->motion.at : w->at, to = { 0, w->at.y, width + 2 * BORDER,
-	    height + TITLE + BORDER };
+	    w->motion.at : w->at, to = { 0, w->at.y, width + 2 * side(w),
+	    height + head(w) + side(w) };
 
 	if (w->maximized || (width == w->w && height == w->h))
 		return;
@@ -491,6 +551,64 @@ window_fit(struct window *w, int width, int height)
 	window_place(w, to);
 	if (!w->minimized)
 		motion_begin(&w->motion, from, w->at, 255, 255, 140);
+}
+
+void
+window_sized(struct window *w, int width, int height)
+{
+	struct rect to = { w->at.x, w->at.y, width + 2 * side(w), height +
+	    head(w) + side(w) };
+
+	if (w->maximized || w->full || (width == w->w && height == w->h))
+		return;
+	/* The edge that isn't being pulled stays where it is. */
+	if (drag == w && drag_hit < HIT_TITLE) {
+		if (drag_hit & HIT_LEFT)
+			to.x += w->at.w - to.w;
+		if (drag_hit & HIT_TOP)
+			to.y += w->at.h - to.h;
+	}
+	window_place(w, to);
+}
+
+void
+window_full(struct window *w, bool on)
+{
+	struct rect from = w->motion.length > 0 ? w->motion.at : w->at;
+
+	if (w->full == on || drag == w)
+		return;
+	if (on)
+		w->before = w->at;
+	damage_window(w);
+	w->full = on;
+	w->frame_dirty = true;
+	window_place(w, on ? (struct rect){ 0, 0, screen->w, screen->h } :
+	    w->maximized && w->whole ? work_area() : w->before);
+	if (!w->minimized)
+		motion_begin(&w->motion, from, w->at, 255, 255, 200);
+	bar_changed();
+	output_redraw();
+}
+
+void
+window_bare(struct window *w, bool on)
+{
+	struct rect to = w->at;
+	int was_side = side(w), was_head = head(w);
+
+	if (w->bare == on)
+		return;
+	damage_window(w);
+	w->bare = on;
+	w->frame_dirty = true;
+	if (w->maximized || w->full) {
+		window_place(w, to);
+		return;
+	}
+	to.w += 2 * (side(w) - was_side);
+	to.h += head(w) + side(w) - was_head - was_side;
+	window_place(w, to);
 }
 
 static struct rect
@@ -596,8 +714,11 @@ window_reap(struct window *w)
 		if (tasks[i] != w)
 			tasks[j++] = tasks[i];
 	nwindows--;
-	if (hover_window == w)
+	if (hover_window == w) {
 		hover_window = NULL;
+		hover_hit = HIT_NONE;
+		set_pointer(HIT_NONE, NULL);
+	}
 	if (grab == w)
 		grab = NULL;
 	if (drag == w) {
@@ -701,6 +822,13 @@ window_draw(struct window *w, struct surface *s, struct rect part)
 	struct surface view;
 
 	s->clip = part;
+	if (w->bare || w->full) {
+		surface_erase(s, part);
+		view = surface_view(s, frame);
+		w->app->paint(w, &view);
+		s->clip = frame;
+		return;
+	}
 	/* The line around it is a bit see-through, so it can't be drawn over the
 	 * last one. */
 	surface_erase(s, (struct rect){ 0, TITLE, BORDER, s->h - TITLE });
@@ -761,13 +889,13 @@ window_paint(struct window *w)
 		w->frame_dirty = true;
 	}
 	/* The border goes with what's beside it. */
-	part = rect_and((struct rect){ part.x, part.y + TITLE, part.w + 2 *
-	    BORDER, part.h + BORDER }, (struct rect){ 0, TITLE, width,
-	    height - TITLE });
+	part = rect_and((struct rect){ part.x, part.y + head(w), part.w + 2 *
+	    side(w), part.h + side(w) }, (struct rect){ 0, head(w), width,
+	    height - head(w) });
 	if (w->frame_dirty)
 		part = all;
 	window_draw(w, w->pic, part);
-	if (output.check && part.h < height - TITLE)
+	if (output.check && part.h < height - head(w))
 		window_check(w);
 	w->dirty = w->frame_dirty = false;
 	damage_changes(w->pic, part, w->at.x, w->at.y);
@@ -856,6 +984,9 @@ wall_arrived(void)
 static struct rect
 pointer_rect(void)
 {
+	if (own_pointer)
+		return (struct rect){ (int)mouse_x - own_at.x, (int)mouse_y -
+		    own_at.y, own_at.w, own_at.h };
 	return (struct rect){ (int)mouse_x - POINTER_HOT,
 	    (int)mouse_y - POINTER_HOT, POINTER_SIZE, POINTER_SIZE };
 }
@@ -904,7 +1035,7 @@ covered(struct rect r)
 		struct window *w = stack[i];
 
 		if (window_visible(w) && w->motion.length == 0 &&
-		    rect_contains(w->maximized ? w->at : grown(w->at, -14), r))
+		    rect_contains(solid(w), r))
 			return true;
 	}
 	return false;
@@ -955,7 +1086,7 @@ compose_windows(struct rect r, int top)
 	}
 	/* The corners are round, so only what's inside of them is solid. */
 	if (!moves)
-		in = rect_and(w->maximized ? w->at : grown(w->at, -14), r);
+		in = rect_and(solid(w), r);
 	if (rect_empty(in))
 		compose_windows(r, top - 1);
 	else {
@@ -972,7 +1103,7 @@ compose_windows(struct rect r, int top)
 	}
 	screen->clip = r;
 	picture_draw(w->pic, around, moves ? w->motion.alpha : 255, !moves &&
-	    w->maximized, window_focused(w));
+	    (w->maximized || w->full), window_focused(w));
 }
 
 static void
@@ -986,6 +1117,10 @@ compose(struct rect r)
 		if (ghosts[i].pic != NULL)
 			picture_draw(ghosts[i].pic, ghosts[i].motion.at,
 			    ghosts[i].motion.alpha, false, true);
+	for (i = 0; i < nwindows; i++)
+		if (stack[i]->app->over_draw != NULL && !stack[i]->minimized)
+			stack[i]->app->over_draw(stack[i], screen,
+			    window_area(stack[i]).x, window_area(stack[i]).y);
 	if (!rect_empty(snap)) {
 		struct rect in = grown(snap_motion.at, -8);
 		int a = snap_motion.alpha * 0x58 / 255;
@@ -997,7 +1132,10 @@ compose(struct rect r)
 		    << 24 | (theme.accent_top & 0xffffff));
 	}
 	shell_draw(screen);
-	if (!no_pointer)
+	if (own_pointer && !no_pointer) {
+		if (own_pic != NULL)
+			blit_stretched(screen, own_pic, pointer_rect(), 255);
+	} else if (!no_pointer)
 		blit(screen, pointers[pointer], (struct rect){ 0, 0,
 		    POINTER_SIZE, POINTER_SIZE }, pointer_rect().x,
 		    pointer_rect().y);
@@ -1120,6 +1258,7 @@ render(int64_t now)
 	}
 	if (output.check)
 		screen_check();
+	serve_shown();
 }
 
 static bool
@@ -1127,7 +1266,7 @@ render_needed(void)
 {
 	int i;
 
-	if (space != NULL && now_ms() >= space_at)
+	if ((space != NULL && now_ms() >= space_at) || serve_waiting())
 		return true;
 	for (i = 0; i < nwindows; i++)
 		if (!stack[i]->minimized && (stack[i]->dirty ||
@@ -1143,12 +1282,19 @@ hit_test(struct window *w, int x, int y)
 {
 	struct rect at = w->at;
 	int hit = HIT_NONE, i;
-	bool sizes = !w->fixed && !w->maximized;
+	bool sizes = !w->fixed && !w->maximized && !w->full;
 
 	if (w->minimized || !rect_has(sizes ? grown(at, GRIP) : at, x, y))
 		return HIT_NONE;
 	x -= at.x;
 	y -= at.y;
+	if (head(w) == 0) {
+		/* All of it is the app's, and the edge is around it. */
+		if (rect_has((struct rect){ 0, 0, at.w, at.h }, x, y))
+			return HIT_INSIDE;
+		return (x < 14 ? HIT_LEFT : x >= at.w - 14 ? HIT_RIGHT : 0) |
+		    (y < 14 ? HIT_TOP : y >= at.h - 14 ? HIT_BOTTOM : 0);
+	}
 	for (i = 0; i < (w->fixed ? 1 : 3); i++)
 		if (rect_has(title_button(w, i), x, y))
 			return HIT_CLOSE + i;
@@ -1177,8 +1323,8 @@ send_mouse(struct window *w, enum mouse_what what, int button, float wheel)
 	struct mouse m = { .what = what, .button = button, .wheel = wheel,
 	    .clicks = clicks, .held = held[0x110], .mods = mods };
 
-	m.x = (int)mouse_x - w->at.x - BORDER;
-	m.y = (int)mouse_y - w->at.y - TITLE;
+	m.x = (int)mouse_x - window_area(w).x;
+	m.y = (int)mouse_y - window_area(w).y;
 	if (w->app->mouse != NULL)
 		w->app->mouse(w, &m);
 }
@@ -1195,12 +1341,42 @@ set_pointer(enum hit hit, struct window *w)
 		p = across && down ? (hit == (HIT_LEFT | HIT_TOP) ||
 		    hit == (HIT_RIGHT | HIT_BOTTOM) ? POINTER_FALLING :
 		    POINTER_RISING) : across ? POINTER_WIDTH : POINTER_HEIGHT;
-	} else if (hit == HIT_INSIDE && w->text)
-		p = POINTER_TEXT;
-	if (p != pointer) {
+	} else if (hit == HIT_INSIDE)
+		p = w->text ? POINTER_TEXT : (enum pointer)w->pointer;
+	if (hit == HIT_INSIDE && (w->cursor != NULL || w->no_cursor)) {
+		struct rect at = { w->hot_x, w->hot_y, 0, 0 };
+
+		if (w->cursor != NULL && !w->no_cursor) {
+			at.w = w->cursor->w;
+			at.h = w->cursor->h;
+		}
+		if (own_pointer && own_pic == w->cursor && memcmp(&at, &own_at,
+		    sizeof(at)) == 0)
+			return;
+		damage(pointer_rect());
+		own_pointer = true;
+		own_pic = w->no_cursor ? NULL : w->cursor;
+		own_at = at;
+		damage(pointer_rect());
+	} else if (p != pointer || own_pointer) {
+		damage(pointer_rect());
+		own_pointer = false;
+		own_pic = NULL;
 		pointer = p;
 		damage(pointer_rect());
 	}
+}
+
+void
+pointer_changed(void)
+{
+	/* It may be another picture in the same place. */
+	damage(pointer_rect());
+	own_at.w = -1;
+	if (drag == NULL)
+		set_pointer(hover_hit, hover_window);
+	else
+		set_pointer(HIT_NONE, NULL);
 }
 
 /* Find out what is under the pointer. */
@@ -1216,10 +1392,20 @@ look_under(void)
 	if (grab != NULL && !shell_open()) {
 		w = grab;	/* it keeps the mouse */
 		hit = HIT_INSIDE;
-	} else if (!shell_point(x, y))
+	} else if (!shell_point(x, y)) {
+		for (i = nwindows - 1; i >= 0 && hit == HIT_NONE; i--)
+			if (stack[i]->app->over_at != NULL &&
+			    !stack[i]->minimized && !stack[i]->dying &&
+			    stack[i]->app->over_at(stack[i], x -
+			    window_area(stack[i]).x, y -
+			    window_area(stack[i]).y)) {
+				hit = HIT_INSIDE;
+				w = stack[i];
+			}
 		for (i = nwindows - 1; i >= 0 && hit == HIT_NONE; i--)
 			if ((hit = hit_test(stack[i], x, y)) != HIT_NONE)
 				w = stack[i];
+	}
 	if (w != hover_window || hit != hover_hit) {
 		if (hover_window != NULL) {
 			if (hover_hit >= HIT_CLOSE)
@@ -1266,7 +1452,7 @@ drag_to(int x, int y)
 		if (w->maximized) {
 			/* Pull it out, keeping the pointer on its title. */
 			drag_dx = drag_dx * w->restore.w / w->at.w;
-			drag_dy = drag_dy > TITLE ? drag_dy * w->restore.h /
+			drag_dy = drag_dy > head(w) ? drag_dy * w->restore.h /
 			    w->at.h : drag_dy;
 			w->maximized = false;
 			w->frame_dirty = true;
@@ -1299,14 +1485,14 @@ drag_to(int x, int y)
 		r.h += y - down_y;
 	if (drag_hit & HIT_LEFT) {
 		r.w -= x - down_x;
-		if (r.w < w->min_w + 2 * BORDER)
-			r.w = w->min_w + 2 * BORDER;
+		if (r.w < w->min_w + 2 * side(w))
+			r.w = w->min_w + 2 * side(w);
 		r.x = drag_from.x + drag_from.w - r.w;
 	}
 	if (drag_hit & HIT_TOP) {
 		r.h -= y - down_y;
-		if (r.h < w->min_h + TITLE + BORDER)
-			r.h = w->min_h + TITLE + BORDER;
+		if (r.h < w->min_h + head(w) + side(w))
+			r.h = w->min_h + head(w) + side(w);
 		r.y = drag_from.y + drag_from.h - r.h;
 	}
 	window_place(w, r);
@@ -1417,6 +1603,46 @@ window_menu(struct window *w)
 }
 
 static void
+drag_begin(struct window *w, enum hit how)
+{
+	super_alone = false;
+	drag = w;
+	drag_hit = how;
+	drag_from = w->at;
+	drag_dx = (int)mouse_x - w->at.x;
+	drag_dy = (int)mouse_y - w->at.y;
+	down_x = (int)mouse_x;
+	down_y = (int)mouse_y;
+	drag_moved = false;
+}
+
+_Static_assert(EDGE_LEFT == (int)HIT_LEFT && EDGE_RIGHT == (int)HIT_RIGHT &&
+    EDGE_TOP == (int)HIT_TOP && EDGE_BOTTOM == (int)HIT_BOTTOM, "the same");
+
+void
+window_drag(struct window *w, int edges)
+{
+	/* Only if it has the mouse, and it's the left button. */
+	if (grab != w || !held[0x110] || drag != NULL || w->full ||
+	    (edges != 0 && (w->fixed || w->maximized)))
+		return;
+	grab = NULL;
+	drag_begin(w, edges == 0 ? HIT_TITLE : (enum hit)edges);
+	set_pointer(drag_hit, w);
+}
+
+/* Menus that apps have open close then. */
+static void
+pressed_outside(struct window *except)
+{
+	int i;
+
+	for (i = nwindows - 1; i >= 0; i--)
+		if (stack[i] != except && stack[i]->app->elsewhere != NULL)
+			stack[i]->app->elsewhere(stack[i]);
+}
+
+static void
 press(int button)
 {
 	int x = (int)mouse_x, y = (int)mouse_y;
@@ -1429,10 +1655,13 @@ press(int button)
 	click_x = x;
 	click_y = y;
 	click_button = button;
-	if (shell_press(button))
+	if (shell_press(button)) {
+		pressed_outside(NULL);
 		return;
+	}
 	look_under();
 	w = hover_window;
+	pressed_outside(hover_hit == HIT_INSIDE ? w : NULL);
 	if (w == NULL) {
 		if (button == 3)
 			desktop_menu();
@@ -1440,22 +1669,15 @@ press(int button)
 	}
 	window_show(w);
 	/* Windows can be moved by any part of them with Super held. */
-	if (button == 1 && ((mods & MOD_SUPER) || hover_hit <= HIT_TITLE)) {
+	if (button == 1 && !w->full && ((mods & MOD_SUPER) || hover_hit <=
+	    HIT_TITLE)) {
 		if (hover_hit == HIT_TITLE && clicks == 2) {
 			window_toggle_max(w);
 			clicks = 0;
 			look_under();
 			return;
 		}
-		super_alone = false;
-		drag = w;
-		drag_hit = (mods & MOD_SUPER) ? HIT_TITLE : hover_hit;
-		drag_from = w->at;
-		drag_dx = x - w->at.x;
-		drag_dy = y - w->at.y;
-		down_x = x;
-		down_y = y;
-		drag_moved = false;
+		drag_begin(w, (mods & MOD_SUPER) ? HIT_TITLE : hover_hit);
 	} else if (button == 3 && hover_hit <= HIT_TITLE)
 		window_menu(w);
 	else if (button == 2 && hover_hit == HIT_TITLE)
@@ -1607,7 +1829,9 @@ shortcut(const struct key *k)
 			window_snap(w, work_area());
 		break;
 	case K_DOWN:
-		if (w != NULL && w->maximized)
+		if (w != NULL && w->full)
+			window_full(w, false);
+		else if (w != NULL && w->maximized)
 			window_snap(w, (struct rect){ 0 });
 		else if (w != NULL)
 			window_minimize(w);
@@ -1633,8 +1857,39 @@ key_released(int code)
 	if (!typed[code])
 		return;
 	typed[code] = false;
-	if (focused != NULL && focused->id == released_id && !focused->dying)
+	if (focused == NULL || focused->id != released_id || focused->dying)
+		return;
+	if (focused->app->code != NULL)
+		focused->app->code(focused, code, false);
+	else
 		focused->app->released(focused, &k);
+}
+
+/* The window that wants to know about every key, if that's the focused one */
+static struct window *
+wants_codes(void)
+{
+	return focused != NULL && !focused->dying && focused->app->code !=
+	    NULL && !shell_open() ? focused : NULL;
+}
+
+static void
+code_typed(int code)
+{
+	struct window *w = wants_codes();
+
+	if (w == NULL)
+		return;
+	released_id = w->id;
+	typed[code] = true;
+	w->app->code(w, code, true);
+}
+
+unsigned
+input_mods(bool *locked)
+{
+	*locked = caps;
+	return mods;
 }
 
 static void
@@ -1642,8 +1897,14 @@ type_key(int code, bool again)
 {
 	struct key k = key_from_code(code, mods, caps);
 
-	if (k.ch == 0 || k.ch == K_SUPER || shortcut(&k) || shell_key(&k))
+	if (k.ch == K_SUPER || (k.ch == 0 && wants_codes() == NULL) ||
+	    (k.ch != 0 && (shortcut(&k) || shell_key(&k))))
 		return;
+	if (wants_codes() != NULL) {
+		if (!again)
+			code_typed(code);
+		return;
+	}
 	k.again = again;
 	if (focused == NULL || focused->dying || focused->app->key == NULL)
 		return;
@@ -1675,6 +1936,10 @@ input_key(int code, bool down)
 		if (mod == MOD_SUPER && !down && super_alone)
 			menu_toggle();
 		super_alone = mod == MOD_SUPER && down && was == 0;
+		if (down)
+			code_typed(code);
+		else
+			key_released(code);
 		return;
 	}
 	if (!down) {
@@ -1686,6 +1951,7 @@ input_key(int code, bool down)
 	super_alone = false;
 	if (code == 58) {
 		caps = !caps;
+		code_typed(code);
 		return;
 	}
 	repeat_code = code;
@@ -1714,6 +1980,7 @@ clipboard_set(char *str)
 		return;
 	free(clipboard);
 	clipboard = str;
+	serve_clipboard();
 }
 
 const char *
@@ -1757,6 +2024,11 @@ windows_fit(void)
 		struct window *win = stack[i];
 		struct rect r = win->at;
 
+		if (win->full) {
+			window_place(win, (struct rect){ 0, 0, screen->w,
+			    screen->h });
+			continue;
+		}
 		if (win->maximized) {
 			bool right = r.x > 0, low = r.y > area.y + 60;
 
@@ -1791,6 +2063,7 @@ output_resized(int w, int h)
 	wall_fit(w, h);
 	shell_resized();
 	windows_fit();
+	serve_resized();
 	if (mouse_x > w - 1)
 		mouse_x = w - 1;
 	if (mouse_y > h - 1)
@@ -1841,6 +2114,7 @@ static int64_t leave_by;
 void
 desk_leave(void (*then)(void))
 {
+	bool theirs;
 	int i;
 
 	for (i = nwindows - 1; i >= 0; i--)
@@ -1850,7 +2124,8 @@ desk_leave(void (*then)(void))
 			window_show(stack[i]);
 			return;
 		}
-	if (!clients_ask_all()) {
+	theirs = clients_ask_all();
+	if (!serve_ask_all() && !theirs) {
 		then();
 		return;
 	}
@@ -1901,8 +2176,8 @@ sooner(int wait, int64_t at, int64_t now)
 void
 desk_run(void)
 {
-	struct pollfd fds[MAXWINDOWS + MAXCLIENTS + 66];
-	struct window *of[MAXWINDOWS + MAXCLIENTS + 66];
+	struct pollfd fds[MAXWINDOWS + MAXCLIENTS + SERVE_FDS + 66];
+	struct window *of[MAXWINDOWS + MAXCLIENTS + SERVE_FDS + 66];
 	int i;
 
 	applied = settings;
@@ -1910,11 +2185,12 @@ desk_run(void)
 		pointers[i] = pointer_new(i);
 	shell_start();
 	clients_start();
+	serve_start();
 	output_resized(output.w, output.h);
 	input_at(output.w / 2.0f, output.h / 2.0f);
 
 	while (!quitting) {
-		int nout, n, wait = 1000, t, wall_at = -1, their, theirs;
+		int nout, n, wait = 1000, t, wall_at = -1, their, theirs, served;
 		int interval = output.interval > 0 ? output.interval : 16;
 		int64_t now;
 
@@ -1994,6 +2270,8 @@ desk_run(void)
 		their = n;
 		theirs = clients_fds(fds + n);
 		n += theirs;
+		served = serve_fds(fds + n);
+		n += served;
 		/* One that's gone takes its windows along. */
 		for (i = 0; i < nwindows; i++)
 			if (stack[i]->dying)
@@ -2006,6 +2284,7 @@ desk_run(void)
 		}
 		output.dispatch(fds, nout);
 		clients_dispatch(fds + their, theirs);
+		serve_dispatch(fds + their + theirs, served);
 		for (i = nout; i < their; i++)
 			if (fds[i].revents == 0)
 				continue;
@@ -2016,6 +2295,7 @@ desk_run(void)
 	}
 	if (save_at != 0)
 		settings_save();
+	serve_stop();
 	clients_stop();
 	while (nwindows > 0)
 		window_reap(stack[nwindows - 1]);

@@ -8,19 +8,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include "programs.h"
 #include "settings.h"
 
-enum { MOST = 256 };
+enum { MOST = 1024 };
 
 struct installed {
 	struct program p;	/* has to be the first */
 	char file[PATH_MAX];
 	struct timespec changed;
-	bool here;
-	char name[64], words[128], run[256], opens[128];
+	bool here, hidden, terminal;
+	char split;		/* what's between the words of "run" */
+	char name[64], words[128], run[512], opens[128];
+	char kind[96];		/* what its windows call themselves */
 	struct surface *pic;
 };
 
@@ -42,6 +45,17 @@ programs_start(const char *self)
 	if (snprintf(beside, sizeof(beside), "%s/apps", full) >=
 	    (int)sizeof(beside))
 		beside[0] = '\0';
+}
+
+static void
+data_folder(char *path, size_t room, const char *in)
+{
+	const char *data = getenv("XDG_DATA_HOME");
+
+	if (data != NULL && data[0] == '/')
+		snprintf(path, room, "%s%s", data, in);
+	else
+		snprintf(path, room, "%s/.local/share%s", home_folder(), in);
 }
 
 static struct surface *
@@ -66,10 +80,159 @@ picture_near(const char *file, const char *name)
 	return s;
 }
 
-static void
-load(const char *file, const struct stat *st)
+/* The other desktops' way to say what an app is: NAME.desktop */
+static struct surface *
+picture_named(const char *name)
 {
-	char row[512], icon[256] = "";
+	static const char *const sizes[] = { "64x64", "48x48", "128x128",
+	    "96x96", "256x256", "32x32" };
+	const char *data = getenv("XDG_DATA_DIRS");
+	char path[PATH_MAX], own[PATH_MAX];
+	struct surface *s = NULL;
+	const char *d, *in = own;
+	size_t i, n;
+
+	if (name[0] == '\0' || strstr(name, "..") != NULL)
+		return NULL;
+	if (name[0] == '/')
+		return picture_near(name, name);
+	data_folder(own, sizeof(own), "");
+	for (d = data != NULL ? data : "/usr/local/share:/usr/share";
+	    s == NULL; ) {
+		n = strcspn(in, in == own ? "" : ":");
+		for (i = 0; i <= sizeof(sizes) / sizeof(*sizes) && s == NULL;
+		    i++) {
+			if (i < sizeof(sizes) / sizeof(*sizes))
+				snprintf(path, sizeof(path), "%.*s/icons/"
+				    "hicolor/%s/apps/%s.png", (int)n, in,
+				    sizes[i], name);
+			else
+				snprintf(path, sizeof(path),
+				    "%.*s/pixmaps/%s.png", (int)n, in, name);
+			if (access(path, R_OK) == 0)
+				s = picture_near(path, path);
+		}
+		in = in == own ? d : in + n + (in[n] == ':');
+		if (*in == '\0')
+			break;
+	}
+	return s;
+}
+
+/* A command as they write it: with quotes, and with letters after a percent
+ * sign where files would be. */
+static void
+command_read(struct installed *a, const char *s)
+{
+	size_t n = 0;
+	bool quoted = false;
+
+	a->split = 31;
+	for (; *s != '\0' && n + 1 < sizeof(a->run); s++) {
+		if (*s == '"')
+			quoted = !quoted;
+		else if (*s == ' ' && !quoted)
+			a->run[n++] = a->split;
+		else if (*s == '%' && s[1] != '\0') {
+			if (*++s == '%')
+				a->run[n++] = '%';
+		} else {
+			if (*s == '\\' && s[1] != '\0')
+				s++;
+			a->run[n++] = *s;
+		}
+	}
+	a->run[n] = '\0';
+}
+
+static bool
+there(const char *program)
+{
+	const char *in = getenv("PATH");
+	char path[PATH_MAX];
+	size_t n;
+
+	if (strchr(program, '/') != NULL)
+		return access(program, X_OK) == 0;
+	for (; in != NULL && *in != '\0'; in += n + (in[n] == ':')) {
+		n = strcspn(in, ":");
+		snprintf(path, sizeof(path), "%.*s/%s", (int)n, in, program);
+		if (access(path, X_OK) == 0)
+			return true;
+	}
+	return false;
+}
+
+static void
+read_theirs(struct installed *a, FILE *f, char *icon, size_t room)
+{
+	char row[1024];
+	bool in = false;
+
+	while (fgets(row, sizeof(row), f) != NULL) {
+		char *is = strchr(row, '=');
+
+		row[strcspn(row, "\r\n")] = '\0';
+		if (row[0] == '[')
+			in = strcmp(row, "[Desktop Entry]") == 0;
+		if (!in || is == NULL || row[0] == '#')
+			continue;
+		*is++ = '\0';
+		row[strcspn(row, " ")] = '\0';
+		is += strspn(is, " ");
+		if (strcmp(row, "Name") == 0)
+			snprintf(a->name, sizeof(a->name), "%s", is);
+		else if (strcmp(row, "Exec") == 0)
+			command_read(a, is);
+		else if (strcmp(row, "Icon") == 0)
+			snprintf(icon, room, "%s", is);
+		else if (strcmp(row, "Keywords") == 0)
+			snprintf(a->words, sizeof(a->words), "%s", is);
+		else if (strcmp(row, "StartupWMClass") == 0)
+			snprintf(a->kind, sizeof(a->kind), "%s", is);
+		else if (strcmp(row, "Terminal") == 0)
+			a->terminal = strcmp(is, "true") == 0;
+		else if ((strcmp(row, "NoDisplay") == 0 || strcmp(row,
+		    "Hidden") == 0) && strcmp(is, "true") == 0)
+			a->hidden = true;
+		else if ((strcmp(row, "Type") == 0 && strcmp(is,
+		    "Application") != 0) || (strcmp(row, "TryExec") == 0 &&
+		    !there(is)) || (strcmp(row, "OnlyShowIn") == 0 &&
+		    strstr(is, "BDE") == NULL))
+			a->hidden = true;
+	}
+}
+
+static void
+read_ours(struct installed *a, FILE *f, char *icon, size_t room)
+{
+	char row[512];
+
+	a->split = ' ';
+	while (fgets(row, sizeof(row), f) != NULL) {
+		char *is = strchr(row, '=');
+
+		row[strcspn(row, "\r\n")] = '\0';
+		if (is == NULL || row[0] == '#')
+			continue;
+		*is++ = '\0';
+		if (strcmp(row, "name") == 0)
+			snprintf(a->name, sizeof(a->name), "%s", is);
+		else if (strcmp(row, "run") == 0)
+			snprintf(a->run, sizeof(a->run), "%s", is);
+		else if (strcmp(row, "words") == 0)
+			snprintf(a->words, sizeof(a->words), "%s", is);
+		else if (strcmp(row, "opens") == 0)
+			snprintf(a->opens, sizeof(a->opens), "%s", is);
+		else if (strcmp(row, "icon") == 0)
+			snprintf(icon, room, "%s", is);
+	}
+}
+
+static void
+load(const char *file, const struct stat *st, bool ours)
+{
+	char icon[256] = "";
 	struct installed *a;
 	FILE *f;
 	int i;
@@ -89,32 +252,16 @@ load(const char *file, const struct stat *st)
 			fclose(f);
 			return;
 		}
-		while (fgets(row, sizeof(row), f) != NULL) {
-			char *is = strchr(row, '=');
-
-			row[strcspn(row, "\r\n")] = '\0';
-			if (is == NULL || row[0] == '#')
-				continue;
-			*is++ = '\0';
-			if (strcmp(row, "name") == 0)
-				snprintf(a->name, sizeof(a->name), "%s", is);
-			else if (strcmp(row, "run") == 0)
-				snprintf(a->run, sizeof(a->run), "%s", is);
-			else if (strcmp(row, "words") == 0)
-				snprintf(a->words, sizeof(a->words), "%s", is);
-			else if (strcmp(row, "opens") == 0)
-				snprintf(a->opens, sizeof(a->opens), "%s", is);
-			else if (strcmp(row, "icon") == 0)
-				snprintf(icon, sizeof(icon), "%s", is);
-		}
+		(ours ? read_ours : read_theirs)(a, f, icon, sizeof(icon));
 		fclose(f);
 		snprintf(a->file, sizeof(a->file), "%s", file);
 		a->changed = st->st_mtim;
 		a->p = (struct program){ a->name, ICON_APP, NULL, a->words };
-		a->pic = picture_near(file, icon);
+		a->pic = ours ? picture_near(file, icon) :
+		    picture_named(icon);
 		list[nlist++] = a;
 	}
-	if (a->name[0] == '\0' || a->run[0] == '\0')
+	if (a->name[0] == '\0' || a->run[0] == '\0' || a->hidden)
 		return;
 	/* The first one of a name counts: the user's own, usually. */
 	for (i = 0; i < nlist; i++)
@@ -124,7 +271,7 @@ load(const char *file, const struct stat *st)
 }
 
 static void
-look_in(const char *folder)
+look_in(const char *folder, const char *ending)
 {
 	DIR *dir = opendir(folder);
 	struct dirent *d;
@@ -134,12 +281,13 @@ look_in(const char *folder)
 		char file[PATH_MAX];
 		struct stat st;
 
-		if (n < 5 || strcmp(d->d_name + n - 4, ".app") != 0 ||
+		if (n <= strlen(ending) || strcmp(d->d_name + n -
+		    strlen(ending), ending) != 0 ||
 		    snprintf(file, sizeof(file), "%s/%s", folder, d->d_name) >=
 		    (int)sizeof(file) || stat(file, &st) < 0 ||
 		    !S_ISREG(st.st_mode))
 			continue;
-		load(file, &st);
+		load(file, &st, strcmp(ending, ".app") == 0);
 	}
 	if (dir != NULL)
 		closedir(dir);
@@ -156,21 +304,26 @@ by_name(const void *a, const void *b)
 void
 programs_load(void)
 {
-	const char *data = getenv("XDG_DATA_HOME");
+	const char *in = getenv("XDG_DATA_DIRS");
 	char path[PATH_MAX];
+	size_t n;
 	int i;
 
 	for (i = 0; i < nlist; i++)
 		list[i]->here = false;
-	if (data != NULL && data[0] == '/')
-		snprintf(path, sizeof(path), "%s/bde/apps", data);
-	else
-		snprintf(path, sizeof(path), "%s/.local/share/bde/apps",
-		    home_folder());
-	look_in(path);
+	data_folder(path, sizeof(path), "/bde/apps");
+	look_in(path, ".app");
 	if (beside[0] != '\0')
-		look_in(beside);
-	look_in(PREFIX "/share/bde/apps");
+		look_in(beside, ".app");
+	look_in(PREFIX "/share/bde/apps", ".app");
+	data_folder(path, sizeof(path), "/applications");
+	look_in(path, ".desktop");
+	for (in = in != NULL ? in : "/usr/local/share:/usr/share"; *in !=
+	    '\0'; in += n + (in[n] == ':')) {
+		n = strcspn(in, ":");
+		snprintf(path, sizeof(path), "%.*s/applications", (int)n, in);
+		look_in(path, ".desktop");
+	}
 	qsort(list, nlist, sizeof(*list), by_name);
 }
 
@@ -195,6 +348,29 @@ program_icon(const char *name)
 	for (i = 0; i < nlist; i++)
 		if (list[i]->here && strcmp(list[i]->name, name) == 0)
 			return list[i]->pic;
+	return NULL;
+}
+
+/* The same for a window that says "org.example.Thing", or something like it */
+const struct surface *
+program_icon_for(const char *kind)
+{
+	int i;
+
+	if (nlist == 0)
+		programs_load();
+	for (i = 0; i < nlist && kind[0] != '\0'; i++) {
+		const char *base = strrchr(list[i]->file, '/') + 1;
+		size_t n = strcspn(base, ".");
+
+		if (strlen(base) > 8)
+			n = strlen(base) - 8;	/* .desktop */
+		if ((strncasecmp(base, kind, n) == 0 && kind[n] == '\0') ||
+		    strcasecmp(list[i]->kind, kind) == 0 ||
+		    strcasecmp(list[i]->name, kind) == 0)
+			if (list[i]->pic != NULL)
+				return list[i]->pic;
+	}
 	return NULL;
 }
 
@@ -287,7 +463,8 @@ program_run(const struct program *p, const char *file)
 {
 	const struct installed *a = (const struct installed *)p;
 	const char *slash = strrchr(a->file, '/');
-	char words[sizeof(a->run)], near[PATH_MAX + 256], *argv[32], *s;
+	char words[sizeof(a->run)], near[PATH_MAX + 512], *argv[32], *s;
+	const char between[] = { a->split, '\0' };
 	int n = 0;
 
 	if (p->open != NULL) {
@@ -295,8 +472,8 @@ program_run(const struct program *p, const char *file)
 		return;
 	}
 	snprintf(words, sizeof(words), "%s", a->run);
-	for (s = strtok(words, " "); s != NULL && n < 30; s = strtok(NULL,
-	    " "))
+	for (s = strtok(words, between); s != NULL && n < 30; s =
+	    strtok(NULL, between))
 		argv[n++] = s;
 	if (n == 0)
 		return;
@@ -313,5 +490,8 @@ program_run(const struct program *p, const char *file)
 		toast("%s can't be started: %s isn't there", a->name, argv[0]);
 		return;
 	}
-	run(argv);
+	if (a->terminal)
+		terminal_open(NULL, argv);
+	else
+		run(argv);
 }
