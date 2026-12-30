@@ -125,6 +125,7 @@ void
 bde_button(struct bde_image *i, const struct bde_look *look, int x, int y,
     int w, int h, const char *label, bool hover, bool main)
 {
+	float round = look->round < (uint32_t)h / 2 ? look->round : h / 2.0f;
 	uint32_t top = main ? mix(look->accent, 0xffffffff, 18, 100) :
 	    look->button_top;
 	uint32_t bottom = main ? mix(look->accent, 0xff000000, 12, 100) :
@@ -134,9 +135,9 @@ bde_button(struct bde_image *i, const struct bde_look *look, int x, int y,
 		top = mix(top, 0xffffffff, 20, 100);
 		bottom = mix(bottom, look->accent, main ? 0 : 20, 100);
 	}
-	bde_round(i, x, y, w, h, 6, top, bottom);
-	bde_outline(i, x, y, w, h, 6, 1, main ? mix(look->accent, 0xff000000,
-	    45, 100) : look->button_edge);
+	bde_round(i, x, y, w, h, round, top, bottom);
+	bde_outline(i, x, y, w, h, round, 1, main ? mix(look->accent,
+	    0xff000000, 45, 100) : look->button_edge);
 	bde_text(i, x + (w - text_width(label, 14, main ? TEXT_BOLD : 0)) / 2,
 	    y + h / 2 + 5, label, 14, main ? TEXT_BOLD : 0, main ? 0xffffffff :
 	    look->ink);

@@ -156,7 +156,7 @@ field_draw(struct surface *s, struct rect r, const struct field *f,
     const char *hint, bool active)
 {
 	struct rect clip = s->clip;
-	int round = settings.corners == 0 ? 0 : 5, y = r.y + (r.h + 10) / 2;
+	int round = (int)bend(5), y = r.y + (r.h + 10) / 2;
 	int shift = field_shift(f, r), x = r.x + 9;
 
 	round_fill(s, r, round, round, theme.field, theme.field);
@@ -260,7 +260,8 @@ scroll_draw(struct surface *s, const struct scroll *c, struct rect track)
 	    theme.soft, 55, 100);
 
 	if (!rect_empty(r))
-		round_fill(s, r, r.w / 2.0f, r.w / 2.0f, color, color);
+		round_fill(s, r, bend(r.w / 2.0f), bend(r.w / 2.0f), color,
+		    color);
 }
 
 bool
@@ -373,10 +374,10 @@ ui_switch(struct ui *u, const char *label, int *value)
 		    0xff4a545f : 0xffd2d7dc;
 
 		ui_label(u, label, ROW);
-		round_fill(u->s, r, 12, 12, top, low);
-		round_line(u->s, r, 12, 12, 1, *value ? theme.accent_edge :
-		    theme.button_edge);
-		glass_ball(u->s, r.x + (*value ? 34 : 12), r.y + 12, 9.5f,
+		round_fill(u->s, r, bend(12), bend(12), top, low);
+		round_line(u->s, r, bend(12), bend(12), 1, *value ?
+		    theme.accent_edge : theme.button_edge);
+		glass_draw(u->s, r.x + (*value ? 34 : 12), r.y + 12, 9.5f,
 		    state & UI_HOT ? 0xffa9b2bb : 0xff98a1aa, 0xffffffff);
 	}
 	u->y += ROW;
@@ -395,7 +396,7 @@ ui_choice(struct ui *u, const char *label, const char *const *options, int n,
 	x = u->x + u->width - all - 2;
 	r = (struct rect){ x, u->y + 6, all, CONTROL };
 	if (u->s != NULL) {
-		int round = settings.corners == 0 ? 2 : 7;
+		int round = (int)bend(7);
 
 		ui_label(u, label, ROW);
 		round_fill(u->s, r, round, round, theme.button_top,
@@ -416,8 +417,8 @@ ui_choice(struct ui *u, const char *label, const char *const *options, int n,
 			if (on)
 				accent_fill(u->s, in, false);
 			else if (state & UI_HOT)
-				round_fill(u->s, in, 5, 5, theme.hover,
-				    theme.hover);
+				round_fill(u->s, in, bend(5), bend(5),
+				    theme.hover, theme.hover);
 			text(u->s, x + 12, r.y + 19, options[i], 14, 0, on ?
 			    0xffffffff : theme.ink);
 		}
@@ -448,11 +449,12 @@ ui_slider(struct ui *u, const char *label, int least, int most, int step,
 
 		ui_label(u, label, ROW);
 		x = r.x + 9 + (r.w - 18) * (*value - least) / (most - least);
-		round_fill(u->s, track, 3, 3, theme.line, theme.line);
+		round_fill(u->s, track, bend(3), bend(3), theme.line,
+		    theme.line);
 		track.w = x - r.x;
-		round_fill(u->s, track, 3, 3, theme.accent_top,
+		round_fill(u->s, track, bend(3), bend(3), theme.accent_top,
 		    theme.accent_bottom);
-		glass_ball(u->s, x, r.y + 12, 9.5f, state & (UI_HOT |
+		glass_draw(u->s, x, r.y + 12, 9.5f, state & (UI_HOT |
 		    UI_DOWN) ? theme.accent_bottom : 0xff8b949d, 0xffffffff);
 		if (unit != NULL) {
 			snprintf(buf, sizeof(buf), "%d%s", *value, unit);

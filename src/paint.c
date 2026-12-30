@@ -375,7 +375,7 @@ side_do(struct window *w, struct surface *s, const struct mouse *m)
 			if (on)
 				accent_fill(s, r, false);
 			else if (state & UI_HOT)
-				round_fill(s, r, 5, 5, theme.hover,
+				round_fill(s, r, bend(5), bend(5), theme.hover,
 				    theme.hover);
 			text(s, r.x + 10, r.y + 17, tool_names[i], 14, 0, on ?
 			    0xffffffff : theme.ink);
@@ -395,7 +395,7 @@ side_do(struct window *w, struct surface *s, const struct mouse *m)
 			float d = 4 + i * 3.6f;
 
 			if (p->size == sizes[i])
-				round_fill(s, r, 4, 4, theme.hover,
+				round_fill(s, r, bend(4), bend(4), theme.hover,
 				    theme.hover);
 			line(s, r.x + 9.5f, y + 13, r.x + 9.6f, y + 13, d,
 			    p->size == sizes[i] ? theme.accent : theme.soft);
@@ -412,16 +412,16 @@ side_do(struct window *w, struct surface *s, const struct mouse *m)
 			window_dirty(w);
 		}
 		if (s != NULL) {
-			round_fill(s, r, 3, 3, colors[i], colors[i]);
-			round_line(s, r, 3, 3, 1, theme.button_edge);
+			round_fill(s, r, bend(3), bend(3), colors[i], colors[i]);
+			round_line(s, r, bend(3), bend(3), 1, theme.button_edge);
 		}
 	}
 	y += 80;
 	if (s != NULL) {
 		struct rect r = { 8, y, 74, 18 };
 
-		round_fill(s, r, 4, 4, p->color, p->color);
-		round_line(s, r, 4, 4, 1, theme.button_edge);
+		round_fill(s, r, bend(4), bend(4), p->color, p->color);
+		round_line(s, r, bend(4), bend(4), 1, theme.button_edge);
 	}
 	y += 26;
 	if (ui_button(u, (struct rect){ 8, y, 74, 25 }, "Undo", false))

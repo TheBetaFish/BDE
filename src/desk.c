@@ -607,19 +607,21 @@ frame_paint(struct window *w, struct surface *s, bool active)
 		float cx = r.x + 11, cy = r.y + 11;
 		bool over = hover_window == w && (int)hover_hit == HIT_CLOSE +
 		    i;
-		uint32_t mark = active || over ? 0xf0ffffff : 0xb0ffffff;
+		uint32_t pale = settings.shape == SHAPE_SQUARE && !theme.dark ?
+		    0xd0626b74 : 0xb0ffffff;
+		uint32_t mark = active || over ? 0xf0ffffff : pale;
 
 		if (w->fixed && i > 0)
 			break;
 		if (over)
-			glass_ball(s, cx, cy, 9.5f, 0x501b3f9a, 0x50a0d8ff);
+			glass_draw(s, cx, cy, 9.5f, 0x501b3f9a, 0x50a0d8ff);
 		if (active || over)
-			glass_ball(s, cx, cy, 7.5f, ball[i][0], ball[i][1]);
+			glass_draw(s, cx, cy, 7.5f, ball[i][0], ball[i][1]);
 		else
-			glass_ball(s, cx, cy, 7.5f, theme.dark ? 0xff3a424b :
+			glass_draw(s, cx, cy, 7.5f, theme.dark ? 0xff3a424b :
 			    0xff9aa1a8, theme.dark ? 0xff66717c : 0xffd3d8dc);
 		if (i == 2)
-			mark = active || over ? 0xff2c333a : 0xb0ffffff;
+			mark = active || over ? 0xff2c333a : pale;
 		if (i == 0) {
 			line(s, cx - 2.5f, cy - 2.5f, cx + 2.5f, cy + 2.5f,
 			    1.5f, mark);
@@ -650,7 +652,8 @@ static void
 window_draw(struct window *w, struct surface *s, struct rect part)
 {
 	bool active = window_focused(w);
-	int round = w->maximized ? 0 : corner(), i, c = round + 1;
+	int round = w->maximized ? 0 : corner(), i;
+	int low = w->maximized ? 0 : corner_low();
 	struct rect frame = { 0, 0, s->w, s->h };
 	struct surface view;
 
@@ -664,13 +667,17 @@ window_draw(struct window *w, struct surface *s, struct rect part)
 	frame_paint(w, s, active);
 	view = surface_view(s, (struct rect){ BORDER, TITLE, w->w, w->h });
 	w->app->paint(w, &view);
-	for (i = 0; i < 4 && round > 0; i++) {
+	for (i = 0; i < 4; i++) {
+		int c = (i & 2 ? low : round) + 1;
+
+		if (c == 1)
+			continue;
 		surface_clip(s, (struct rect){ i & 1 ? s->w - c : 0, i & 2 ?
 		    s->h - c : 0, c, c });
-		round_cut(s, frame, round, round);
+		round_cut(s, frame, round, low);
 		s->clip = part;
 	}
-	round_line(s, frame, round, round, 1, active ? theme.frame :
+	round_line(s, frame, round, low, 1, active ? theme.frame :
 	    theme.frame_dim);
 	s->clip = frame;
 }
@@ -888,10 +895,10 @@ compose(struct rect r)
 		struct rect in = grown(snap_motion.at, -8);
 		int a = snap_motion.alpha * 0x58 / 255;
 
-		round_fill(screen, in, corner(), corner(), (uint32_t)a << 24 |
-		    (theme.accent_top & 0xffffff), (uint32_t)a << 24 |
+		round_fill(screen, in, corner(), corner_low(), (uint32_t)a <<
+		    24 | (theme.accent_top & 0xffffff), (uint32_t)a << 24 |
 		    (theme.accent & 0xffffff));
-		round_line(screen, in, corner(), corner(), 2, (uint32_t)a * 2
+		round_line(screen, in, corner(), corner_low(), 2, (uint32_t)a * 2
 		    << 24 | (theme.accent_top & 0xffffff));
 	}
 	shell_draw(screen);

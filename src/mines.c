@@ -174,18 +174,20 @@ mines_paint(struct window *w, struct surface *s)
 
 			left -= g->at[y][x].flag;
 			if (open)
-				round_fill(s, in, 3, 3, g->at[y][x].mine ?
-				    0xffe06050 : theme.field, g->at[y][x].mine
-				    ? 0xffb83428 : theme.field);
+				round_fill(s, in, bend(3), bend(3),
+				    g->at[y][x].mine ? 0xffe06050 :
+				    theme.field, g->at[y][x].mine ?
+				    0xffb83428 : theme.field);
 			else {
 				bool hot = x == g->hx && y == g->hy && !end;
 
-				round_fill(s, in, 4, 4, hot ? mix(
+				round_fill(s, in, bend(4), bend(4), hot ? mix(
 				    theme.button_top, theme.accent, 25, 100) :
 				    theme.button_top, hot ? mix(
 				    theme.button_bottom, theme.accent, 25,
 				    100) : theme.button_bottom);
-				round_line(s, in, 4, 4, 1, theme.button_edge);
+				round_line(s, in, bend(4), bend(4), 1,
+				    theme.button_edge);
 			}
 			if (g->at[y][x].flag && !(end && !g->at[y][x].mine)) {
 				struct point2 flag[] = { { cx - 3, cy - 8 },

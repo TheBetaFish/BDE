@@ -140,7 +140,8 @@ page_background(struct ui *u, struct config *c)
 		}
 		if (settings.wallpaper == i)
 			round_line(u->s, (struct rect){ r.x - 3, r.y - 3,
-			    r.w + 6, r.h + 6 }, 4, 4, 3, theme.accent);
+			    r.w + 6, r.h + 6 }, bend(4), bend(4), 3,
+			    theme.accent);
 		else
 			round_line(u->s, r, 0, 0, 1, state & UI_HOT ?
 			    theme.accent : theme.line);
@@ -173,10 +174,11 @@ page_background(struct ui *u, struct config *c)
 			}
 			if (u->s == NULL)
 				continue;
-			round_fill(u->s, r, 6, 6, wall_colors[i],
+			round_fill(u->s, r, bend(6), bend(6), wall_colors[i],
 			    wall_colors[i]);
-			round_line(u->s, r, 6, 6, settings.wall_color == i ? 3 :
-			    1, settings.wall_color == i ? theme.accent :
+			round_line(u->s, r, bend(6), bend(6),
+			    settings.wall_color == i ? 3 : 1,
+			    settings.wall_color == i ? theme.accent :
 			    theme.line);
 		}
 		u->y += 40;
@@ -188,7 +190,7 @@ static bool
 page_look(struct ui *u)
 {
 	static const char *const modes[] = { "Light", "Dark" };
-	static const char *const corners[] = { "Square", "Round", "Rounder" };
+	static const char *const shapes[] = { "Square", "Round", "Rounder" };
 	static const char *const speeds[] = { "Off", "Fast", "Normal", "Slow" };
 	bool changed = false;
 	int i;
@@ -208,13 +210,13 @@ page_look(struct ui *u)
 		if (u->s == NULL)
 			continue;
 		if (settings.accent == i)
-			round_line(u->s, r, 17, 17, 2.5f, theme.ink);
-		glass_ball(u->s, r.x + 17, r.y + 17, state & UI_HOT ? 13.5f :
+			round_line(u->s, r, bend(17), bend(17), 2, theme.ink);
+		glass_draw(u->s, r.x + 17, r.y + 17, state & UI_HOT ? 13.5f :
 		    12, mix(accents[i], 0xff000000, 30, 100), mix(accents[i],
 		    0xffffffff, 35, 100));
 	}
 	u->y += 48;
-	changed |= ui_choice(u, "Corners", corners, 3, &settings.corners);
+	changed |= ui_choice(u, "Corners", shapes, 3, &settings.shape);
 	changed |= ui_switch(u, "Shadows", &settings.shadows);
 	changed |= ui_choice(u, "Animations", speeds, 4, &settings.motion);
 	return changed;
@@ -408,7 +410,7 @@ config_paint(struct window *w, struct surface *s)
 		if (on) {
 			accent_fill(s, r, false);
 			round_fill(s, (struct rect){ r.x + 6, r.y + 5, 24,
-			    24 }, 4, 4, 0xd0ffffff, 0xd0ffffff);
+			    24 }, bend(4), bend(4), 0xd0ffffff, 0xd0ffffff);
 		}
 		icon_draw(s, pages[i].icon, r.x + 8, r.y + 7, 20);
 		text(s, r.x + 40, r.y + 22, pages[i].name, 14, 0, on ?

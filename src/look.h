@@ -21,6 +21,12 @@ void button_draw(struct surface *s, struct rect r, const char *label,
 /* What's selected, in the color the user picked. */
 void accent_fill(struct surface *s, struct rect r, bool hover);
 int corner(void);
+int corner_low(void);
+/* How round something small is, that could be this round */
+float bend(float most);
+/* A small thing to click: a ball of glass, or a tile when all is square */
+void glass_draw(struct surface *s, float cx, float cy, float radius,
+    uint32_t dark, uint32_t light);
 
 /* A line of text that's being typed. */
 struct field {

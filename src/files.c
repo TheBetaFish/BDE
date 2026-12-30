@@ -1338,7 +1338,7 @@ row_paint(struct surface *s, struct files *f, int i, struct rect r)
 	else if (i == f->hover || i % 2 == 1) {
 		uint32_t c = i == f->hover ? theme.hover : theme.paper_other;
 
-		round_fill(s, r, 5, 5, c, c);
+		round_fill(s, r, bend(5), bend(5), c, c);
 	}
 	icon_draw(s, e->icon, r.x + 8, r.y + 3, 20);
 	text_fit(s, r.x + 36, r.y + 18, (wide ? size_x - 16 : r.x + r.w - 8) -
@@ -1366,7 +1366,7 @@ cell_paint(struct surface *s, struct files *f, int i, struct rect r)
 	if (e->on)
 		accent_fill(s, r, false);
 	else if (i == f->hover)
-		round_fill(s, r, 7, 7, theme.hover, theme.hover);
+		round_fill(s, r, bend(7), bend(7), theme.hover, theme.hover);
 	if (t != NULL) {
 		struct rect at = { r.x + (r.w - t->w) / 2, r.y + 8 +
 		    (THUMB_H - t->h) / 2, t->w, t->h };
@@ -1486,7 +1486,7 @@ files_paint(struct window *w, struct surface *s)
 			if (on)
 				accent_fill(s, r, false);
 			else if (f->over == 10 + i)
-				round_fill(s, r, 5, 5, theme.hover,
+				round_fill(s, r, bend(5), bend(5), theme.hover,
 				    theme.hover);
 			icon_draw(s, places[i].icon, r.x + 8, r.y + 5, 20);
 			text(s, r.x + 38, r.y + 20, places[i].name, 14, 0, on ?

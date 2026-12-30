@@ -11,11 +11,12 @@ enum { WALL_PLANET, WALL_SUNRISE, WALL_AURORA, WALL_HILLS, WALL_WAVES,
 	WALL_STEEL, WALL_SOFT, WALL_COLOR, WALL_PICTURE, WALL_COUNT };
 enum { FIT_FILL, FIT_WHOLE, FIT_CENTER, FIT_TILE };
 enum { BAR_STEEL, BAR_GLASS, BAR_PLAIN };
+enum { SHAPE_SQUARE, SHAPE_ROUND, SHAPE_ROUNDER };
 enum { ACCENTS = 8, WALL_COLORS = 12 };
 
 struct settings {
 	int wallpaper, fit, wall_color;
-	int accent, dark, motion, corners, shadows, buttons_left;
+	int accent, dark, motion, shape, shadows, buttons_left;
 	int bar_top, bar_size, bar_look, bar_center, bar_names, pins;
 	int clock_24, clock_seconds, clock_date;
 	int mouse_speed, scroll_speed, natural, left_handed;

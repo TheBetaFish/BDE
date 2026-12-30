@@ -188,7 +188,7 @@ bde_connect(const char *name)
 	/* Something to go by until the desktop has told. */
 	b->look = (struct bde_look){ 0, 0xff2f74d0, 0xffffffff, 0xfff1f4f7,
 	    0xff202428, 0xff6a737c, 0xffb8c0c8, 0xffdde8f6, 0xffffffff,
-	    0xfff8f9fa, 0xffe4e8eb, 0xfffafbfb, 0xffd0d5d9, 0xff8a939b };
+	    0xfff8f9fa, 0xffe4e8eb, 0xfffafbfb, 0xffd0d5d9, 0xff8a939b, 2 };
 	begin(b);
 	put(b, WIRE_VERSION);
 	put_text(b, name, fits(name, 60));

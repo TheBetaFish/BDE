@@ -141,7 +141,7 @@ void bde_pick_open(struct bde_window *w, const char *endings);
 void bde_pick_save(struct bde_window *w, const char *name,
     const char *endings);
 
-/* The colors that the user picked. */
+/* The colors and shapes that the user picked. */
 struct bde_look {
 	uint32_t dark;		/* 1 if it's dark on the whole */
 	uint32_t accent;	/* what's selected */
@@ -150,6 +150,7 @@ struct bde_look {
 	uint32_t line, hover, field;
 	uint32_t panel_top, panel_bottom;	/* behind buttons */
 	uint32_t button_top, button_bottom, button_edge;
+	uint32_t round;		/* the radius of a button, at most */
 };
 const struct bde_look *bde_look(struct bde *b);
 

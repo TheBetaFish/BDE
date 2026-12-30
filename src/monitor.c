@@ -360,7 +360,7 @@ monitor_paint(struct window *w, struct surface *s)
 			uint32_t c = i == m->hover ? theme.hover :
 			    theme.paper_other;
 
-			round_fill(s, r, 5, 5, c, c);
+			round_fill(s, r, bend(5), bend(5), c, c);
 		}
 		text_fit(s, 14, r.y + 17, right - 260, p->name, 14, 0, ink);
 		snprintf(buf, sizeof(buf), "%d", p->pid);

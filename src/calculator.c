@@ -264,8 +264,8 @@ calculator_paint(struct window *w, struct surface *s)
 
 	gradient(s, (struct rect){ 0, 0, s->w, s->h }, theme.panel_top,
 	    theme.panel_bottom);
-	round_fill(s, r, 6, 6, theme.field, theme.field);
-	round_line(s, r, 6, 6, 1, theme.line);
+	round_fill(s, r, bend(6), bend(6), theme.field, theme.field);
+	round_line(s, r, bend(6), bend(6), 1, theme.line);
 	while (tw > r.w - 24 && size > 13)
 		tw = text_width(c->line.text, --size, 0);
 	all = surface_clip(s, r);

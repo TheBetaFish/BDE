@@ -175,7 +175,7 @@ static void
 panel(struct surface *s)
 {
 	struct rect r = { 0, 0, s->w, s->h };
-	int round = corner();
+	int round = corner_low();
 
 	surface_clear(s, 0);
 	round_fill(s, r, round, round, theme.panel_top, theme.panel_bottom);
@@ -339,8 +339,8 @@ static void
 bar_paint(void)
 {
 	struct surface *s = bar;
-	int h = s->h, i, size = bar_font(), round = settings.corners == 0 ? 2 :
-	    settings.corners == 1 ? 7 : (h - 8) / 2;
+	int h = s->h, i, size = bar_font(), round = settings.shape ==
+	    SHAPE_ROUNDER ? (h - 8) / 2 : (int)bend(7);
 	bool glass = settings.bar_look == BAR_GLASS && bar_back != NULL;
 	uint32_t ink = glass ? 0xffffffff : theme.dark ? 0xffeef2f6 :
 	    0xff23272b;
@@ -537,7 +537,8 @@ popup_paint(struct surface *s)
 		} else if (popup.items[i].icon != ICON_NONE) {
 			if (on)
 				round_fill(s, (struct rect){ r.x + 6, r.y + 3,
-				    22, 22 }, 4, 4, 0xc0ffffff, 0xc0ffffff);
+				    22, 22 }, bend(4), bend(4), 0xc0ffffff,
+				    0xc0ffffff);
 			icon_draw(s, popup.items[i].icon, r.x + 8, r.y + 5,
 			    18);
 		}
@@ -745,7 +746,7 @@ static const char *const foot_names[4] = { "Settings", "Quit the Desktop",
 static void
 menu_paint(struct surface *s)
 {
-	int round = corner(), i;
+	int round = corner_low(), i;
 	const char *user = getenv("USER");
 
 	panel(s);
@@ -765,7 +766,7 @@ menu_paint(struct surface *s)
 		if (on) {
 			accent_fill(s, r, false);
 			round_fill(s, (struct rect){ r.x + 6, r.y + 4, 26,
-			    26 }, 5, 5, 0xd0ffffff, 0xd0ffffff);
+			    26 }, bend(5), bend(5), 0xd0ffffff, 0xd0ffffff);
 		}
 		program_draw(s, p, r.x + 8, r.y + 6, 22);
 		text_fit(s, r.x + 44, r.y + 22, r.w - 52, p->name, 15, 0, on ?
@@ -794,7 +795,8 @@ menu_paint(struct surface *s)
 		struct rect r = menu_button(i);
 
 		if (menu.foot == i)
-			round_fill(s, r, 6, 6, theme.hover, theme.hover);
+			round_fill(s, r, bend(6), bend(6), theme.hover,
+			    theme.hover);
 		icon_draw(s, foot_icons[i], r.x + 8, r.y + 6, 22);
 	}
 }
@@ -1097,7 +1099,8 @@ calendar_paint(struct surface *s)
 		float x = r.x + 14, k = i == 0 ? 3 : -3;
 
 		if (calendar.over == i + 1)
-			round_fill(s, r, 6, 6, theme.hover, theme.hover);
+			round_fill(s, r, bend(6), bend(6), theme.hover,
+			    theme.hover);
 		line(s, x + k, r.y + 9, x - k, r.y + 14, 2, theme.accent);
 		line(s, x + k, r.y + 19, x - k, r.y + 14, 2, theme.accent);
 	}

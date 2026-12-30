@@ -45,10 +45,10 @@ does. With BIOS it does in bryairBSD's image, but not in a plain FreeBSD.
 ## Making it yours
 
 Right-click the background, or press Super+I. There are light and dark colors,
-eight highlight colors, the shape of corners, the speed of animations, the place,
-size and look of the bar, what's kept in it, the clock, which side a window's
-buttons are on, the mouse and the keyboard, and the terminal's colors. It's all
-kept in `~/.config/bryair-desktop/settings`, which is plain text.
+eight highlight colors, square or round corners, the speed of animations, the
+place, size and look of the bar, what's kept in it, the clock, which side a
+window's buttons are on, the mouse and the keyboard, and the terminal's colors.
+It's all kept in `~/.config/bryair-desktop/settings`, which is plain text.
 
 On bryairBSD, what the desktop and the apps print goes to
 `~/.cache/bryair-desktop.log`, since text on the console would draw over the

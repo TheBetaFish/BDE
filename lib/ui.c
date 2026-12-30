@@ -276,15 +276,22 @@ bde_ui_main(struct bde_ui *u, int x, int y, int w, const char *label)
 	return button(u, x, y, w, label, true);
 }
 
+/* Things that could be this round are less so if the user likes it square. */
+static float
+bend(const struct bde_look *l, float most)
+{
+	return most < l->round ? most : l->round;
+}
+
 static void
 box_draw(struct bde_ui *u, int x, int y, bool on, bool light)
 {
 	const struct bde_look *l = u->look;
 
-	bde_round(u->image, x, y, 18, 18, 4, on ? l->accent : l->field, on ?
-	    l->accent : l->field);
-	bde_outline(u->image, x, y, 18, 18, 4, 1, light ? 0xffffffff : on ?
-	    l->accent : l->button_edge);
+	bde_round(u->image, x, y, 18, 18, bend(l, 4), on ? l->accent :
+	    l->field, on ? l->accent : l->field);
+	bde_outline(u->image, x, y, 18, 18, bend(l, 4), 1, light ? 0xffffffff :
+	    on ? l->accent : l->dark ? l->soft : l->button_edge);
 	if (on) {
 		bde_line(u->image, x + 4.5f, y + 9.5f, x + 7.5f, y + 12.5f, 2,
 		    0xffffffff);
@@ -304,7 +311,8 @@ bde_ui_check(struct bde_ui *u, int x, int y, const char *label, bool *on)
 		*on = !*on;
 	box_draw(u, x, y + 2, *on, false);
 	if (focus || u->hot == on)
-		bde_outline(u->image, x, y + 2, 18, 18, 4, 2, u->look->accent);
+		bde_outline(u->image, x, y + 2, 18, 18, bend(u->look, 4), 2,
+		    u->look->accent);
 	bde_text(u->image, x + 27, y + 16, label, 14, 0, u->look->ink);
 	return change;
 }
@@ -326,12 +334,14 @@ bde_ui_slider(struct bde_ui *u, int x, int y, int w, float *at)
 		    -0.05f : 0;
 	v = v < 0 ? 0 : v > 1 ? 1 : v;
 	k = x + (int)(v * room);
-	bde_round(u->image, x, y + 8, w, 6, 3, l->line, l->line);
-	bde_round(u->image, x, y + 8, k - x + 9, 6, 3, l->accent, l->accent);
-	bde_round(u->image, k, y + 2, 18, 18, 9, l->button_top,
+	bde_round(u->image, x, y + 8, w, 6, bend(l, 3), l->line, l->line);
+	bde_round(u->image, x, y + 8, k - x + 9, 6, bend(l, 3), l->accent,
+	    l->accent);
+	bde_round(u->image, k, y + 2, 18, 18, bend(l, 9), l->button_top,
 	    l->button_bottom);
-	bde_outline(u->image, k, y + 2, 18, 18, 9, focus || u->hot == at ? 2 :
-	    1, focus || u->hot == at ? l->accent : l->button_edge);
+	bde_outline(u->image, k, y + 2, 18, 18, bend(l, 9), focus ||
+	    u->hot == at ? 2 : 1, focus || u->hot == at ? l->accent :
+	    l->button_edge);
 	*at = v;
 	return v != was;
 }
@@ -531,9 +541,10 @@ bde_ui_field(struct bde_ui *u, int x, int y, int w, char *text, size_t room,
 		p->shift = cursor - in;
 	if (cursor < p->shift)
 		p->shift = cursor;
-	bde_round(u->image, x, y, w, BDE_UI_HIGH, 5, l->field, l->field);
-	bde_outline(u->image, x, y, w, BDE_UI_HIGH, 5, focus ? 2 : 1, focus ?
-	    l->accent : l->line);
+	bde_round(u->image, x, y, w, BDE_UI_HIGH, bend(l, 5), l->field,
+	    l->field);
+	bde_outline(u->image, x, y, w, BDE_UI_HIGH, bend(l, 5), focus ? 2 : 1,
+	    focus ? l->accent : l->line);
 	/* Only what's in the field is seen. */
 	part = *u->image;
 	if (x < 0 || y < 0 || x + 5 >= part.w || w <= 10)
@@ -691,10 +702,10 @@ bde_ui_list(struct bde_ui *u, int x, int y, int w, int h,
 	u->image = u->e.image;
 	if (bar) {
 		top = p->shift * (h - 4 - length) / most;
-		bde_round(u->image, x + bw + 3, y + 2 + top, 7, length, 3.5f,
-		    l->soft, l->soft);
+		bde_round(u->image, x + bw + 3, y + 2 + top, 7, length,
+		    bend(l, 3.5f), l->soft, l->soft);
 	}
-	bde_outline(u->image, x, y, w, h, 3, focus ? 2 : 1, focus ? l->accent :
-	    l->line);
+	bde_outline(u->image, x, y, w, h, bend(l, 3), focus ? 2 : 1, focus ?
+	    l->accent : l->line);
 	return result;
 }

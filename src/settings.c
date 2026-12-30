@@ -34,7 +34,7 @@ static const struct option {
 	OPTION(accent, 0, 0, ACCENTS - 1),
 	OPTION(dark, 0, 0, 1),
 	OPTION(motion, 2, 0, 3),
-	OPTION(corners, 1, 0, 2),
+	OPTION(shape, SHAPE_SQUARE, 0, SHAPE_ROUNDER),
 	OPTION(shadows, 1, 0, 1),
 	OPTION(buttons_left, 0, 0, 1),
 	OPTION(bar_top, 0, 0, 1),
@@ -115,6 +115,11 @@ settings_load(void)
 			if (strcmp(row, "apps") == 0)
 				snprintf(settings.apps,
 				    sizeof(settings.apps), "%s", value);
+			/* Until everything became square, its name was this,
+			 * and round was usual. */
+			if (strcmp(row, "corners") == 0 &&
+			    strcmp(value, "2") == 0)
+				settings.shape = SHAPE_ROUNDER;
 			for (i = 0; i < OPTIONS; i++) {
 				long v;
 				char *end;

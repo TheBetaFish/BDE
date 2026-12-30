@@ -237,20 +237,54 @@ icon_draw(struct surface *s, enum icon icon, int x, int y, int size)
 #undef R
 }
 
+/* Of windows. When all is square, only their top is a bit round. */
 int
 corner(void)
 {
-	static const int sizes[] = { 0, 8, 13 };
+	static const int sizes[] = { 3, 8, 13 };
 
-	return sizes[settings.corners];
+	return sizes[settings.shape];
+}
+
+/* Of the bottom of windows, and of menus */
+int
+corner_low(void)
+{
+	return settings.shape == SHAPE_SQUARE ? 0 : corner();
+}
+
+float
+bend(float most)
+{
+	return settings.shape == SHAPE_SQUARE && most > 2 ? 2 : most;
+}
+
+void
+glass_draw(struct surface *s, float cx, float cy, float radius, uint32_t dark,
+    uint32_t light)
+{
+	int half = (int)radius, x = (int)cx - half, y = (int)cy - half;
+	struct rect r = { x, y, 2 * half + 1, 2 * half + 1 };
+
+	if (settings.shape != SHAPE_SQUARE) {
+		glass_ball(s, cx, cy, radius, dark, light);
+		return;
+	}
+	/* Dark in the middle and light at both ends, with a hard edge between:
+	 * that's what makes it glass. */
+	round_fill(s, r, 2, 2, mix(light, 0xffffffff, 30, 100), mix(light,
+	    dark, 20, 100));
+	gradient(s, (struct rect){ x + 1, y + half, r.w - 2, half }, mix(light,
+	    dark, 62, 100), mix(light, dark, 12, 100));
+	round_line(s, r, 2, 2, 1, mix(dark, 0xff000000, 25, 100));
 }
 
 /* The same for the small things inside a window. */
 static float
 small_corner(struct rect r, float most)
 {
-	float round = settings.corners == 0 ? 2 : settings.corners == 1 ?
-	    most : r.h / 2.0f;
+	float round = settings.shape == SHAPE_ROUNDER ? r.h / 2.0f :
+	    bend(most);
 
 	return round > r.h / 2.0f ? r.h / 2.0f : round;
 }
@@ -286,8 +320,8 @@ picture_icon(struct surface *s, const struct surface *pic, const char *name,
 		surface_free(small);
 		return;
 	}
-	round_fill(s, r, size / 4.0f, size / 4.0f, mix(c, 0xffffffff, 25, 100),
-	    c);
+	round_fill(s, r, bend(size / 4.0f), bend(size / 4.0f), mix(c, 0xffffffff,
+	    25, 100), c);
 	text(s, x + (size - text_width(letter, high, TEXT_BOLD)) / 2, y +
 	    size - size / 4, letter, high, TEXT_BOLD, 0xffffffff);
 }

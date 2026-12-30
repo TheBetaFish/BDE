@@ -124,10 +124,10 @@ uses itself, like Super+T, doesn't reach apps.
 x, y and wheel are signed. While a button is down, moves come even from outside
 of the window. Held is 1 while the left button is down.
 
-## Colors
+## Colors and shape
 
-In `LOOK`, count is how many follow. There may be more in later versions. Each
-is `0xAARRGGBB`:
+In `LOOK`, count is how many follow. There may be more in later versions. All
+but the first and the last are `0xAARRGGBB`:
 
 1. 1 if the look is dark, 0 if it's light
 2. accent: what's selected
@@ -138,8 +138,13 @@ is `0xAARRGGBB`:
 7. lines
 8. what the mouse is over
 9. fields to type in
-10. panels at the top, and 11. at the bottom
-12. buttons at the top, 13. at the bottom, and 14. their edge
+10. panels at the top
+11. panels at the bottom
+12. buttons at the top
+13. buttons at the bottom
+14. the edge of buttons
+15. how round a button is at most: the radius of its corners in pixels, which is
+    small when the user likes it square. Older desktops leave this one out.
 
 ## .app files
 

@@ -216,10 +216,12 @@ refuse(struct client *c, const char *why)
 static void
 send_look(struct client *c)
 {
-	const uint32_t v[] = { 14, theme.dark, theme.accent, theme.paper,
+	const uint32_t v[] = { 15, theme.dark, theme.accent, theme.paper,
 	    theme.paper_other, theme.ink, theme.soft, theme.line, theme.hover,
 	    theme.field, theme.panel_top, theme.panel_bottom,
-	    theme.button_top, theme.button_bottom, theme.button_edge };
+	    theme.button_top, theme.button_bottom, theme.button_edge,
+	    settings.shape == SHAPE_SQUARE ? 2 : settings.shape == SHAPE_ROUND ?
+	    7 : 14 };
 
 	send_message(c, WIRE_LOOK, 0, v, sizeof(v) / sizeof(*v), NULL, 0);
 }
