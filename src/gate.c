@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "gate.h"
+#include "install.h"
 #include "session.h"
 #include "shell.h"
 
@@ -64,46 +65,6 @@ form_forget(struct form *f)
 		}
 }
 
-/* Text in lines that fit. Gives back how high it is. */
-static int
-lines(struct surface *s, int x, int y, int w, const char *str, int size,
-    uint32_t color)
-{
-	char line[200], word[80];
-	int high = 0, n;
-
-	line[0] = '\0';
-	for (;;) {
-		n = (int)strcspn(str, " ");
-		n = n > (int)sizeof(word) - 1 ? (int)sizeof(word) - 1 : n;
-		memcpy(word, str, n);
-		word[n] = '\0';
-		if (line[0] != '\0') {
-			char both[sizeof(line) + sizeof(word)];
-
-			snprintf(both, sizeof(both), "%s %s", line, word);
-			if (n > 0 && strlen(both) < sizeof(line) &&
-			    text_width(both, size, 0) <= w) {
-				memcpy(line, both, strlen(both) + 1);
-				n = -n;
-			}
-		}
-		if (n >= 0) {
-			if (line[0] != '\0') {
-				high += size + 6;
-				if (s != NULL)
-					steel_text(s, x, y + high - 6, line,
-					    size, 0, color);
-			}
-			if (n == 0)
-				return high;
-			memcpy(line, word, n + 1);
-		}
-		str += abs(n);
-		str += *str == ' ';
-	}
-}
-
 /* Lay it out from x, y; draw it or handle the mouse; and give back what was
  * pressed. *end is how far down it goes. */
 static int
@@ -135,7 +96,7 @@ form_do(struct form *f, struct surface *s, const struct mouse *m, int x, int y,
 		u->y += 4;
 	}
 	if (f->wrong[0] != '\0')
-		u->y += lines(s, x, u->y + 2, w, f->wrong, 14, theme.dark ?
+		u->y += text_lines(s, x, u->y + 2, w, f->wrong, 14, theme.dark ?
 		    0xffff8a80 : 0xffb3261e) + 4;
 	u->y += 10;
 	if (ui_button(u, (struct rect){ f->cancel != NULL ? x + w - half : x,
@@ -228,10 +189,12 @@ static enum gate shut;
 static void (*opens)(const char *);
 static struct form form;
 static bool welcome;			/* there is no account yet */
+static bool live;			/* this is the installer instead */
 static struct account people[PEOPLE];
 static int npeople, chosen, first;	/* first: the upper one that's shown */
 static struct surface *small_logo;
 static bool caps_shown;
+static bool bare;			/* there's no room for the logo */
 
 /* What's on the background */
 enum { PLATE, POWERS, TIME, PARTS };
@@ -241,7 +204,25 @@ static struct part {
 	bool dirty;
 } parts[PARTS];
 static struct ui power_ui;
+static bool busy;		/* nothing can be turned off now */
 static char time_text[16], date_text[64];
+
+/* On a small screen, the time and the buttons make room for the plate. */
+static bool
+hidden(int i)
+{
+	struct rect a = parts[i].at, b = parts[PLATE].at;
+
+	return i != PLATE && a.x < b.x + b.w && b.x < a.x + a.w &&
+	    a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/* Where the title starts */
+static int
+top(void)
+{
+	return bare ? 6 : 18 + LOGO_H;
+}
 
 bool
 gate_shut(void)
@@ -252,14 +233,14 @@ gate_shut(void)
 static const char *
 gate_title(void)
 {
-	return welcome ? "Welcome to bryairBSD" : shut == GATE_LOCK ?
+	return live ? install_title() : welcome ? "Welcome to bryairBSD" : shut == GATE_LOCK ?
 	    "Locked" : "bryairBSD";
 }
 
 static struct rect
 person_at(int i)
 {
-	return (struct rect){ SIDES, 18 + LOGO_H + 48 + (i - first) * PERSON,
+	return (struct rect){ SIDES, top() + 48 + (i - first) * PERSON,
 	    PLATE_W - 2 * SIDES, PERSON - 4 };
 }
 
@@ -283,26 +264,40 @@ person_draw(struct surface *s, struct rect r, const struct account *a, bool on,
 	    ink);
 }
 
+static int
+plate_width(void)
+{
+	int w = live ? install_width() + 2 * SIDES : PLATE_W;
+
+	return w > screen->w ? screen->w : w;
+}
+
 /* Lay out the plate, and draw it or handle the mouse. */
 static int
 plate_do(struct surface *s, const struct mouse *m, int *high)
 {
-	int y = 18 + LOGO_H + 34, what, i, w = PLATE_W - 2 * SIDES;
+	int y = top() + 34, what, i, all = plate_width();
+	int w = all - 2 * SIDES;
 	const char *title = gate_title();
 	bool caps;
 
 	if (s != NULL) {
 		plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
-		if (small_logo != NULL)
+		if (small_logo != NULL && !bare)
 			blit(s, small_logo, (struct rect){ 0, 0, small_logo->w,
-			    small_logo->h }, (PLATE_W - small_logo->w) / 2,
+			    small_logo->h }, (all - small_logo->w) / 2,
 			    18);
-		steel_text(s, (PLATE_W - text_width(title, 20, TEXT_BOLD)) / 2,
+		steel_text(s, (all - text_width(title, 20, TEXT_BOLD)) / 2,
 		    y, title, 20, TEXT_BOLD, theme.ink);
 	}
 	y += 14;
+	if (live) {
+		what = install_do(s, m, SIDES, y + 6, w, &y);
+		*high = y + 24;
+		return what;
+	}
 	if (welcome)
-		y += lines(s, SIDES, y, w, "Make your account. Its password is "
+		y += text_lines(s, SIDES, y, w, "Make your account. Its password is "
 		    "also the one for \"root\", who can change everything in "
 		    "the system.", 14, theme.ink) + 10;
 	else {
@@ -355,14 +350,25 @@ part_place(int which, struct rect at)
 static void
 plate_fit(void)
 {
-	int high, low = parts[TIME].at.y + parts[TIME].at.h + 10, y;
+	int high, low = parts[TIME].at.y + parts[TIME].at.h + 10, y, i;
+	bool was[PARTS];
 
+	for (i = 0; i < PARTS; i++)
+		was[i] = hidden(i);
+	bare = false;
 	plate_do(NULL, NULL, &high);
+	if (high > screen->h) {
+		bare = true;
+		plate_do(NULL, NULL, &high);
+	}
 	y = (screen->h - high) * 45 / 100;
 	if (y < low && screen->h - high > low + 10)
 		y = low;
-	part_place(PLATE, (struct rect){ (screen->w - PLATE_W) / 2, y < 0 ? 0 :
-	    y, PLATE_W, high });
+	part_place(PLATE, (struct rect){ (screen->w - plate_width()) / 2, y <
+	    0 ? 0 : y, plate_width(), high });
+	for (i = 0; i < PARTS; i++)
+		if (hidden(i) != was[i])
+			damage(grown(parts[i].at, SHADOW));
 }
 
 void
@@ -383,11 +389,14 @@ static void
 form_begin(void)
 {
 	npeople = 0;
-	if (shut == GATE_LOCK)
+	live = shut == GATE_LOGIN && install_here();
+	if (live)
+		install_begin();
+	else if (shut == GATE_LOCK)
 		people[npeople++] = *session_who();
 	else
 		npeople = accounts_list(people, PEOPLE);
-	welcome = npeople == 0;
+	welcome = npeople == 0 && !live;
 	chosen = first = 0;
 	forget(&form, sizeof(form));
 	form.name = form.full = -1;
@@ -419,12 +428,47 @@ gate_begin(enum gate how, void (*open)(const char *name))
 }
 
 static void
+gate_open(const char *name)
+{
+	int i;
+
+	form_forget(&form);
+	shut = GATE_OPEN;
+	for (i = 0; i < PARTS; i++) {
+		surface_free(parts[i].pic);
+		parts[i].pic = NULL;
+		parts[i].at = (struct rect){ 0 };
+	}
+	output_redraw();
+	opens(name);
+}
+
+static void gate_go(void);
+
+/* What was pressed on the plate */
+static void
+gate_did(int what)
+{
+	struct account a;
+
+	if (!live) {
+		if (what == FORM_GO)
+			gate_go();
+	} else if (what == INSTALL_TRY)
+		gate_open(accounts_list(&a, 1) > 0 ? a.name : "guest");
+	/* While it's at work, there is no turning off. */
+	if (live && gate_shut() && busy != install_busy()) {
+		busy = install_busy();
+		output_redraw();
+	}
+}
+
+static void
 gate_go(void)
 {
 	const char *name, *wrong;
 	struct account a;
 	bool good;
-	int i;
 
 	if (welcome) {
 		if (!person_read(&form, 0, &a))
@@ -445,15 +489,7 @@ gate_go(void)
 			return;
 		}
 	}
-	form_forget(&form);
-	shut = GATE_OPEN;
-	for (i = 0; i < PARTS; i++) {
-		surface_free(parts[i].pic);
-		parts[i].pic = NULL;
-		parts[i].at = (struct rect){ 0 };
-	}
-	output_redraw();
-	opens(name);
+	gate_open(name);
 }
 
 void
@@ -461,15 +497,17 @@ gate_key(const struct key *k)
 {
 	if (k->mods & MOD_SUPER)
 		return;
-	if (npeople > 1 && (k->ch == K_UP || k->ch == K_DOWN)) {
+	if (live)
+		gate_did(install_key(k));
+	else if (npeople > 1 && (k->ch == K_UP || k->ch == K_DOWN)) {
 		chosen = (chosen + (k->ch == K_UP ? npeople - 1 : 1)) %
 		    npeople;
 		first = chosen < first ? chosen : chosen >= first + SHOWN ?
 		    chosen - SHOWN + 1 : first;
 		form_forget(&form);
 		form.wrong[0] = '\0';
-	} else if (form_key(&form, k) == FORM_GO)
-		gate_go();
+	} else
+		gate_did(form_key(&form, k));
 	if (gate_shut())
 		plate_fit();
 }
@@ -497,7 +535,7 @@ gate_mouse(const struct mouse *m)
 	int hot = form.ui.hot, active = form.ui.active, high;
 	struct mouse in = *m;
 
-	if (shut == GATE_LOGIN) {
+	if (shut == GATE_LOGIN && !busy && !hidden(POWERS)) {
 		in.x = m->x - parts[POWERS].at.x;
 		in.y = m->y - parts[POWERS].at.y;
 		if (powers_do(NULL, &in))
@@ -505,10 +543,9 @@ gate_mouse(const struct mouse *m)
 	}
 	in.x = m->x - parts[PLATE].at.x;
 	in.y = m->y - parts[PLATE].at.y;
-	if (plate_do(NULL, &in, &high) == FORM_GO)
-		gate_go();
+	gate_did(plate_do(NULL, &in, &high));
 	if (gate_shut() && (m->what == MOUSE_DOWN || m->what == MOUSE_UP ||
-	    form.ui.hot != hot || form.ui.active != active))
+	    live || form.ui.hot != hot || form.ui.active != active))
 		plate_fit();
 }
 
@@ -534,7 +571,13 @@ gate_step(void)
 		caps_shown = caps;
 		plate_fit();
 	}
-	return 1000;
+	if (!live)
+		return 1000;
+	if (install_step() && parts[PLATE].pic != NULL) {
+		gate_did(INSTALL_STAY);
+		plate_fit();
+	}
+	return install_waits() ? 200 : 1000;
 }
 
 bool
@@ -596,7 +639,8 @@ gate_draw(struct surface *s)
 	int i;
 
 	for (i = 0; i < PARTS; i++) {
-		if (parts[i].pic == NULL)
+		if (parts[i].pic == NULL || (i == POWERS && busy) ||
+		    hidden(i))
 			continue;
 		if (i != TIME)
 			box_shadow(s, parts[i].at, i == PLATE ? 18 : 7, 255);

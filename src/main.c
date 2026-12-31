@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "install.h"
 #include "look.h"
 #include "programs.h"
 #include "session.h"
@@ -149,7 +150,8 @@ main(int argc, char *argv[])
 	settings_load();
 	programs_start(argv[0]);
 	if (script != NULL && first) {
-		accounts_pretend(false);
+		install_pretend(getenv("BDE_INSTALL"));
+		accounts_pretend(install_here());
 		desk_login(session_pretend);
 	}
 	if (script != NULL)

@@ -11,6 +11,7 @@
 
 #include "clients.h"
 #include "gate.h"
+#include "install.h"
 #include "gpu.h"
 #include "keys.h"
 #include "serve.h"
@@ -1180,6 +1181,9 @@ space_step(int64_t now)
 	struct region changed = { .n = 0 };
 	int i, next;
 
+	/* While it installs, the computer has better things to do. */
+	if (space != NULL && install_busy())
+		space_at = now + 1000;
 	if (space == NULL || now < space_at)
 		return;
 	/* It rests while nobody can see it, and then goes on from there. */
@@ -2366,7 +2370,8 @@ unlocked(const char *name)
 void
 desk_lock(void)
 {
-	if (!session_here() || gate_shut())
+	/* The guest on the installer's USB stick has no password. */
+	if (!session_here() || gate_shut() || install_here())
 		return;
 	/* Whoever comes back finds no key held and no menu open. */
 	input_lost();
@@ -2421,6 +2426,10 @@ output_resized(int w, int h)
 	if (screen != NULL && screen->w == w && screen->h == h)
 		return;
 	screen_new(w, h);
+	if (wallpaper == NULL) {
+		wallpaper = output.before;
+		output.before = NULL;
+	}
 	wall_fit(w, h);
 	shell_resized();
 	windows_fit();
@@ -2672,6 +2681,11 @@ desk_run(void)
 	clients_stop();
 	while (nwindows > 0)
 		window_reap(stack[nwindows - 1]);
+	/* What comes after this begins with what's on the screen now. */
+	if (session_goes_on() && output.ready()) {
+		output_redraw();
+		render(now_ms());
+	}
 	copy_free();
 	gpu_stop();
 }

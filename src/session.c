@@ -31,6 +31,7 @@ struct answer {
 
 static int link_fd = -1;
 static bool pretending;
+static bool managed;		/* this is root's side, or the login screen */
 static struct account who;
 static int64_t wrong_at;
 
@@ -163,6 +164,12 @@ session_here(void)
 	return link_fd >= 0 || pretending;
 }
 
+bool
+session_goes_on(void)
+{
+	return managed || link_fd >= 0;
+}
+
 const struct account *
 session_who(void)
 {
@@ -188,7 +195,7 @@ session_power(bool restart)
 
 	if (link_fd >= 0)
 		ask(&a, &back, NULL);
-	else if (!pretending)
+	else if (!pretending && output.real)	/* never from a test */
 		power(restart);
 }
 
@@ -260,6 +267,7 @@ session_add(const char *mine, const struct account *account,
 #include <sys/kbio.h>
 #include <sys/procctl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 
@@ -456,8 +464,9 @@ tty_give(uid_t uid, gid_t gid)
 	struct vt_mode mode = { .mode = VT_AUTO };
 	int fd;
 
-	/* If it wasn't left in good order */
-	ioctl(0, KDSETMODE, KD_TEXT);
+	/* If it wasn't left in good order. The picture stays there, so that
+	 * who draws next can begin with it. */
+	ioctl(0, KDSETMODE, KD_GRAPHICS);
 	ioctl(0, KDSKBMODE, K_XLATE);
 	ioctl(0, VT_SETMODE, &mode);
 	/* Whoever still has it open can't draw on it or read it any more. */
@@ -588,7 +597,7 @@ int
 session_manage(const char *program, const char *(*login)(void))
 {
 	struct sigaction sa = { .sa_handler = on_end };
-	int number, before = 0, i, status = 0;
+	int number, before = 0, i, status = 0, logo = 1;
 	char name[NAME_SIZE];
 
 	if (geteuid() != 0 || program[0] != '/')
@@ -605,6 +614,8 @@ session_manage(const char *program, const char *(*login)(void))
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	ioctl(0, VT_GETACTIVE, &before);
+	managed = true;
+	ioctl(0, KDSETMODE, KD_GRAPHICS);
 	ioctl(0, VT_ACTIVATE, number);
 	ioctl(0, VT_WAITACTIVE, number);
 	while (!ended) {
@@ -616,9 +627,12 @@ session_manage(const char *program, const char *(*login)(void))
 		if (name[0] != '\0')
 			session_run(program, name);
 	}
-	/* When the computer is going down, the screen stays empty. */
-	if (before > 0 && before != number && access(GOING_DOWN,
-	    F_OK) < 0)
+	/* When the computer is going down, the logo is there until the end. */
+	if (access(GOING_DOWN, F_OK) == 0 && sysctlbyname("kern.vt.splash",
+	    NULL, NULL, &logo, sizeof(logo)) == 0)
+		return status;
+	ioctl(0, KDSETMODE, KD_TEXT);
+	if (before > 0 && before != number)
 		ioctl(0, VT_ACTIVATE, before);
 	return status;
 }

@@ -13,6 +13,8 @@
 void session_start(void);
 void session_pretend(const char *name);		/* for tests */
 bool session_here(void);
+/* Does the screen go from this to the login screen or the desktop? */
+bool session_goes_on(void);
 const struct account *session_who(void);
 int session_device(int number);		/* /dev/input/eventN, or -1 */
 void session_power(bool restart);
