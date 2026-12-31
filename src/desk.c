@@ -11,6 +11,7 @@
 
 #include "clients.h"
 #include "gate.h"
+#include "install.h"
 #include "gpu.h"
 #include "keys.h"
 #include "serve.h"
@@ -1180,6 +1181,9 @@ space_step(int64_t now)
 	struct region changed = { .n = 0 };
 	int i, next;
 
+	/* While it installs, the computer has better things to do. */
+	if (space != NULL && install_busy())
+		space_at = now + 1000;
 	if (space == NULL || now < space_at)
 		return;
 	/* It rests while nobody can see it, and then goes on from there. */
@@ -2366,7 +2370,8 @@ unlocked(const char *name)
 void
 desk_lock(void)
 {
-	if (!session_here() || gate_shut())
+	/* The guest on the installer's USB stick has no password. */
+	if (!session_here() || gate_shut() || install_here())
 		return;
 	/* Whoever comes back finds no key held and no menu open. */
 	input_lost();

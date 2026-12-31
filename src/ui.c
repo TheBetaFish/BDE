@@ -522,3 +522,42 @@ ui_button(struct ui *u, struct rect r, const char *label, int kind)
 		button_draw(u->s, r, label, state & UI_HOT ? state : 0, kind);
 	return state & UI_CLICK;
 }
+
+int
+text_lines(struct surface *s, int x, int y, int w, const char *str, int size,
+    uint32_t color)
+{
+	char line[200], word[80];
+	int high = 0, n;
+
+	line[0] = '\0';
+	for (;;) {
+		n = (int)strcspn(str, " ");
+		n = n > (int)sizeof(word) - 1 ? (int)sizeof(word) - 1 : n;
+		memcpy(word, str, n);
+		word[n] = '\0';
+		if (line[0] != '\0') {
+			char both[sizeof(line) + sizeof(word)];
+
+			snprintf(both, sizeof(both), "%s %s", line, word);
+			if (n > 0 && strlen(both) < sizeof(line) &&
+			    text_width(both, size, 0) <= w) {
+				memcpy(line, both, strlen(both) + 1);
+				n = -n;
+			}
+		}
+		if (n >= 0) {
+			if (line[0] != '\0') {
+				high += size + 6;
+				if (s != NULL)
+					steel_text(s, x, y + high - 6, line,
+					    size, 0, color);
+			}
+			if (n == 0)
+				return high;
+			memcpy(line, word, n + 1);
+		}
+		str += abs(n);
+		str += *str == ' ';
+	}
+}

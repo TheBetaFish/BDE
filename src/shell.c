@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "install.h"
 #include "programs.h"
 #include "session.h"
 #include "shell.h"
@@ -62,6 +63,12 @@ ask_restart(void)
 	ask_open("Restart the computer?", "Restart", leave_restart);
 }
 
+static void
+ask_install(void)
+{
+	ask_open("Close everything, and install?", "Install", desk_quit);
+}
+
 /* These are found by typing. */
 static const struct program others[] = {
 	{ "Change Background", ICON_PICTURE, set_background,
@@ -76,6 +83,8 @@ static const struct program others[] = {
 	    "speed scroll repeat" },
 	{ "Terminal Settings", ICON_SETTINGS, set_terminal, "font colors" },
 	{ "Take a Screenshot", ICON_CAMERA, screenshot, "picture screen" },
+	/* This one is only there on the USB stick. */
+	{ "Install bryairBSD", ICON_COMPUTER, ask_install, "setup disk" },
 	/* A session has the first and the third of these, and the desktop has
 	 * the second when it was started by hand. */
 	{ "Lock the Screen", ICON_COMPUTER, desk_lock, "away" },
@@ -85,7 +94,8 @@ static const struct program others[] = {
 	{ "Shut Down", ICON_POWER, ask_power_off, "power off turn" },
 };
 enum { OTHERS = sizeof(others) / sizeof(*others), POWERS = 3,
-	LOG_OUT = OTHERS - POWERS, QUIT = LOG_OUT - 1, LOCK = QUIT - 1 };
+	LOG_OUT = OTHERS - POWERS, QUIT = LOG_OUT - 1, LOCK = QUIT - 1,
+	INSTALL = LOCK - 1 };
 
 /* ---- Things that open over the windows ---- */
 
@@ -696,8 +706,12 @@ matches(const struct program *p, const char *find)
 static bool
 other_shown(int i)
 {
+	if (i == LOCK && install_here())
+		return false;
 	if (i == LOG_OUT || i == LOCK)
 		return session_here();
+	if (i == INSTALL)
+		return install_here();
 	if (i == QUIT)
 		return !session_here();
 	return i < LOG_OUT || output.real;

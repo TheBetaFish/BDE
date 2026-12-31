@@ -249,6 +249,7 @@ costs something: about 6% of one core on a screen of 1280x800, 16% on 1920x1080 
 | `lib/` | the library for apps |
 | `apps/` | apps that use it |
 | `src/gate.c` | the login screen and the locked screen |
+| `src/install.c` | the installer, on bryairBSD's USB stick |
 | `src/session.c`, `src/accounts.c` | the part that's root, and the accounts |
 | `src/console.c` | screen, mouse and keyboard on bryairBSD |
 | `src/wayland.c` | a window on another desktop |

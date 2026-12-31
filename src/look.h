@@ -32,6 +32,9 @@ void pane_draw(struct surface *s, struct rect r);
 /* A line cut into the steel */
 void groove_draw(struct surface *s, int x, int y, int w);
 /* Letters on steel */
+/* Text in as many lines as it needs. Gives back how high that is. */
+int text_lines(struct surface *s, int x, int y, int w, const char *str, int size,
+    uint32_t color);
 int steel_text(struct surface *s, int x, int y, const char *str, int size,
     int style, uint32_t color);
 /* What's above the columns of a list */
