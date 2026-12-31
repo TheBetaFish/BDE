@@ -59,6 +59,21 @@ END
 	echo shot "$dir/panel"
 	echo key esc
 	echo wait 300
+	# The settings follow the keys, once the display is gone
+	echo key super+i
+	echo wait 300
+	echo key down
+	echo key down
+	echo key down
+	echo key down
+	echo wait 300
+	echo shot "$dir/settings1"
+	echo key quieter
+	echo wait 1700
+	echo shot "$dir/settings2"
+	echo key louder
+	echo wait 1700
+	echo shot "$dir/settings3"
 } >"$dir/script"
 echo "50 0 60 0" >"$dir/sound"
 HOME=$dir/home XDG_CONFIG_HOME='' XDG_DATA_HOME='' BDE_NET=$dir/net \
@@ -88,6 +103,15 @@ cmp -s "$dir/mute" "$dir/bar"
 check "mute shows" 1 $?
 cmp -s "$dir/panel" "$dir/bar"
 check "the panel shows" 1 $?
+
+# Only the upper part, without the clock and the display of how loud it is
+for n in 1 2 3; do
+	head -c 1920000 "$dir/settings$n" >"$dir/upper$n"
+done
+cmp -s "$dir/upper1" "$dir/upper2"
+check "the settings follow the keys" 1 $?
+cmp -s "$dir/upper1" "$dir/upper3"
+check "and back" 0 $?
 
 # A password becomes the key that others get from it, too: this one is from the
 # standard, IEEE 802.11, annex J.

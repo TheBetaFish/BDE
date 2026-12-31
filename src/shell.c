@@ -1419,8 +1419,10 @@ volume_do(struct surface *s, const struct mouse *m)
 
 	ui_begin(u, s, m, 12, 12, VOLUME_W - 24);
 	state = ui_touch(u, sign);
-	if (state & UI_CLICK)
+	if (state & UI_CLICK) {
 		sound_mute(!sound.muted);
+		settings_dirty(PAGE_SOUND);
+	}
 	if (s != NULL) {
 		raised_draw(s, sign, bend(6), state & UI_HOT ? state : 0,
 		    BUTTON_PLAIN);
@@ -1431,8 +1433,10 @@ volume_do(struct surface *s, const struct mouse *m)
 		    33, say, 14, TEXT_BOLD, theme.ink);
 	}
 	u->width = VOLUME_W - 24 - 38;
-	if (ui_slider(u, "", 0, 100, 1, NULL, &v))
+	if (ui_slider(u, "", 0, 100, 1, NULL, &v)) {
 		sound_volume(v);
+		settings_dirty(PAGE_SOUND);
+	}
 	u->width = VOLUME_W - 24;
 	u->y = 54;
 	if (sound.ncards > 1) {
@@ -1444,8 +1448,10 @@ volume_do(struct surface *s, const struct mouse *m)
 			bool on = sound.cards[i].unit == sound.unit;
 
 			state = ui_touch(u, r);
-			if ((state & UI_CLICK) && !on)
+			if ((state & UI_CLICK) && !on) {
 				sound_pick(sound.cards[i].unit);
+				settings_dirty(PAGE_SOUND);
+			}
 			u->y += r.h;
 			if (s == NULL)
 				continue;
@@ -1562,6 +1568,7 @@ volume_step(int by)
 	else
 		sound_volume(sound.volume + by);
 	bar_changed();
+	settings_dirty(PAGE_SOUND);
 	if (overlays[VOLUME].open) {
 		overlay_dirty(VOLUME);
 		return;
