@@ -263,6 +263,8 @@ struct output {
 	void (*card)(void);	/* a card can be used now, or not any more */
 	int interval;		/* the least time between pictures, in ms */
 	bool check;		/* that nothing was left out, for tests */
+	struct surface *before;	/* what the screen showed, to begin with, or
+				 * NULL if that has nothing to do with this */
 };
 
 extern struct output output;

@@ -2426,6 +2426,10 @@ output_resized(int w, int h)
 	if (screen != NULL && screen->w == w && screen->h == h)
 		return;
 	screen_new(w, h);
+	if (wallpaper == NULL) {
+		wallpaper = output.before;
+		output.before = NULL;
+	}
 	wall_fit(w, h);
 	shell_resized();
 	windows_fit();
@@ -2677,6 +2681,11 @@ desk_run(void)
 	clients_stop();
 	while (nwindows > 0)
 		window_reap(stack[nwindows - 1]);
+	/* What comes after this begins with what's on the screen now. */
+	if (session_goes_on() && output.ready()) {
+		output_redraw();
+		render(now_ms());
+	}
 	copy_free();
 	gpu_stop();
 }

@@ -194,6 +194,7 @@ static struct account people[PEOPLE];
 static int npeople, chosen, first;	/* first: the upper one that's shown */
 static struct surface *small_logo;
 static bool caps_shown;
+static bool bare;			/* there's no room for the logo */
 
 /* What's on the background */
 enum { PLATE, POWERS, TIME, PARTS };
@@ -205,6 +206,23 @@ static struct part {
 static struct ui power_ui;
 static bool busy;		/* nothing can be turned off now */
 static char time_text[16], date_text[64];
+
+/* On a small screen, the time and the buttons make room for the plate. */
+static bool
+hidden(int i)
+{
+	struct rect a = parts[i].at, b = parts[PLATE].at;
+
+	return i != PLATE && a.x < b.x + b.w && b.x < a.x + a.w &&
+	    a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/* Where the title starts */
+static int
+top(void)
+{
+	return bare ? 6 : 18 + LOGO_H;
+}
 
 bool
 gate_shut(void)
@@ -222,7 +240,7 @@ gate_title(void)
 static struct rect
 person_at(int i)
 {
-	return (struct rect){ SIDES, 18 + LOGO_H + 48 + (i - first) * PERSON,
+	return (struct rect){ SIDES, top() + 48 + (i - first) * PERSON,
 	    PLATE_W - 2 * SIDES, PERSON - 4 };
 }
 
@@ -246,21 +264,30 @@ person_draw(struct surface *s, struct rect r, const struct account *a, bool on,
 	    ink);
 }
 
+static int
+plate_width(void)
+{
+	int w = live ? install_width() + 2 * SIDES : PLATE_W;
+
+	return w > screen->w ? screen->w : w;
+}
+
 /* Lay out the plate, and draw it or handle the mouse. */
 static int
 plate_do(struct surface *s, const struct mouse *m, int *high)
 {
-	int y = 18 + LOGO_H + 34, what, i, w = PLATE_W - 2 * SIDES;
+	int y = top() + 34, what, i, all = plate_width();
+	int w = all - 2 * SIDES;
 	const char *title = gate_title();
 	bool caps;
 
 	if (s != NULL) {
 		plate_draw(s, (struct rect){ 0, 0, s->w, s->h });
-		if (small_logo != NULL)
+		if (small_logo != NULL && !bare)
 			blit(s, small_logo, (struct rect){ 0, 0, small_logo->w,
-			    small_logo->h }, (PLATE_W - small_logo->w) / 2,
+			    small_logo->h }, (all - small_logo->w) / 2,
 			    18);
-		steel_text(s, (PLATE_W - text_width(title, 20, TEXT_BOLD)) / 2,
+		steel_text(s, (all - text_width(title, 20, TEXT_BOLD)) / 2,
 		    y, title, 20, TEXT_BOLD, theme.ink);
 	}
 	y += 14;
@@ -323,14 +350,25 @@ part_place(int which, struct rect at)
 static void
 plate_fit(void)
 {
-	int high, low = parts[TIME].at.y + parts[TIME].at.h + 10, y;
+	int high, low = parts[TIME].at.y + parts[TIME].at.h + 10, y, i;
+	bool was[PARTS];
 
+	for (i = 0; i < PARTS; i++)
+		was[i] = hidden(i);
+	bare = false;
 	plate_do(NULL, NULL, &high);
+	if (high > screen->h) {
+		bare = true;
+		plate_do(NULL, NULL, &high);
+	}
 	y = (screen->h - high) * 45 / 100;
 	if (y < low && screen->h - high > low + 10)
 		y = low;
-	part_place(PLATE, (struct rect){ (screen->w - PLATE_W) / 2, y < 0 ? 0 :
-	    y, PLATE_W, high });
+	part_place(PLATE, (struct rect){ (screen->w - plate_width()) / 2, y <
+	    0 ? 0 : y, plate_width(), high });
+	for (i = 0; i < PARTS; i++)
+		if (hidden(i) != was[i])
+			damage(grown(parts[i].at, SHADOW));
 }
 
 void
@@ -497,7 +535,7 @@ gate_mouse(const struct mouse *m)
 	int hot = form.ui.hot, active = form.ui.active, high;
 	struct mouse in = *m;
 
-	if (shut == GATE_LOGIN && !busy) {
+	if (shut == GATE_LOGIN && !busy && !hidden(POWERS)) {
 		in.x = m->x - parts[POWERS].at.x;
 		in.y = m->y - parts[POWERS].at.y;
 		if (powers_do(NULL, &in))
@@ -601,7 +639,8 @@ gate_draw(struct surface *s)
 	int i;
 
 	for (i = 0; i < PARTS; i++) {
-		if (parts[i].pic == NULL || (i == POWERS && busy))
+		if (parts[i].pic == NULL || (i == POWERS && busy) ||
+		    hidden(i))
 			continue;
 		if (i != TIME)
 			box_shadow(s, parts[i].at, i == PLATE ? 18 : 7, 255);

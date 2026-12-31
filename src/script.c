@@ -6,6 +6,7 @@
  *   to X Y (in steps) | wheel N | type TEXT | key [super+][ctrl+][alt+][shift+]NAME
  *   lose        (the graphics card stops working)
  *   check on    (see that no change to the screen is ever missed)
+ *   settle      (wait until the installer isn't looking for something or at work)
  *   hold MODIFIER | let MODIFIER | wait MS | size W H | shot FILE.ppm
  */
 #include <errno.h>
@@ -15,11 +16,13 @@
 #include <unistd.h>
 
 #include "gpu.h"
+#include "install.h"
 #include "keys.h"
 
 static FILE *script;
 static int64_t next;
 static int nline;
+static int64_t settling;	/* until then, or 0 */
 
 static bool
 ready(void)
@@ -80,7 +83,8 @@ code_of(const char *name)
 	    { "space", 57 }, { "backspace", 14 }, { "up", 103 },
 	    { "down", 108 }, { "left", 105 }, { "right", 106 },
 	    { "home", 102 }, { "end", 107 }, { "pageup", 104 },
-	    { "pagedown", 109 }, { "delete", 111 }, { "f1", 59 }, { "f2", 60 },
+	    { "pagedown", 109 }, { "delete", 111 },
+	    { "insert", 110 }, { "f1", 59 }, { "f2", 60 },
 	    { "f4", 62 }, { "print", 99 } };
 	bool shift;
 	size_t i;
@@ -185,7 +189,10 @@ step(char *line)
 		output.check = strcmp(rest, "on") == 0;
 	else if (strcmp(cmd, "wait") == 0 && n == 1)
 		next = now_ms() + a;
-	else if (strcmp(cmd, "size") == 0 && n == 2) {
+	else if (strcmp(cmd, "settle") == 0) {
+		next = now_ms() + 50;
+		settling = next + 20000;
+	} else if (strcmp(cmd, "size") == 0 && n == 2) {
 		output.w = a;
 		output.h = b;
 		output_resized(a, b);
@@ -211,6 +218,11 @@ dispatch(struct pollfd *fds, int n)
 	(void)fds;
 	(void)n;
 	while (now_ms() >= next) {
+		if (now_ms() < settling && install_waits()) {
+			next = now_ms() + 10;
+			return;
+		}
+		settling = 0;
 		nline++;
 		if (fgets(line, sizeof(line), script) == NULL) {
 			desk_end();

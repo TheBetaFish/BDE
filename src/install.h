@@ -20,6 +20,7 @@ const char *install_title(void);
 int install_do(struct surface *s, const struct mouse *m, int x, int y, int w,
     int *end);
 int install_key(const struct key *k);
+int install_width(void);	/* what it needs */
 /* Has it gone on? Then it has to be drawn again. */
 bool install_step(void);
 /* It's at work, and shouldn't be disturbed. */

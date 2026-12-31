@@ -13,6 +13,7 @@
 #include <sys/kbio.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 
 #include <dev/evdev/input.h>
 
@@ -129,7 +130,8 @@ console_restore(void)
 	if (!changed)
 		return;
 	changed = false;
-	ioctl(tty, KDSETMODE, KD_TEXT);
+	if (!session_goes_on())
+		ioctl(tty, KDSETMODE, KD_TEXT);
 	ioctl(tty, KDSKBMODE, K_XLATE);
 	ioctl(tty, VT_SETMODE, &mode);
 	tcsetattr(tty, TCSAFLUSH, &old_termios);
@@ -380,9 +382,53 @@ console_go_back(void)
 	ioctl(tty, VT_ACTIVATE, came_from);
 }
 
+/* From here on, the system doesn't write on this console's screen. */
+static void
+console_hold(void)
+{
+	if (changed)
+		return;
+	tcgetattr(tty, &old_termios);
+	changed = true;
+	atexit(console_restore);
+	ioctl(tty, KDSETMODE, KD_GRAPHICS);
+}
+
+/* Is the logo there, which the boot loader and the kernel show? */
+static bool
+logo_there(void)
+{
+	int there = 0;
+	size_t size = sizeof(there);
+
+	return sysctlbyname("kern.vt.splash", &there, &size, NULL, 0) == 0 &&
+	    there != 0;
+}
+
+/* The desktop begins with what was on the screen, so that one becomes the other. */
+static struct surface *
+console_look(int w, int h)
+{
+	struct surface *s = surface_new(w, h);
+	int x, y;
+
+	for (y = 0; s != NULL && y < h; y++) {
+		const uint32_t *from = (const uint32_t *)(const void *)(fb +
+		    (size_t)y * fb_stride);
+		uint32_t *to = s->px + (size_t)y * s->stride;
+
+		memcpy(to, from, w * sizeof(*to));
+		for (x = 0; x < w; x++)
+			to[x] = 0xff000000 | (to[x] >> shift_red & 255) << 16 |
+			    (to[x] >> shift_green & 255) << 8 |
+			    (to[x] >> shift_blue & 255);
+	}
+	return s;
+}
+
 /* Use the console that we were started from, or else a free one, and show it. */
 static void
-console_find(void)
+console_find(bool keep)
 {
 	char path[32];
 	int number, before = 0, dev;
@@ -410,6 +456,8 @@ console_find(void)
 		came_from = before;
 		atexit(console_go_back);
 	}
+	if (keep)
+		console_hold();
 	ioctl(tty, VT_ACTIVATE, number);
 	ioctl(tty, VT_WAITACTIVE, number);
 }
@@ -426,9 +474,14 @@ output_console(void)
 	struct fbtype type;
 	struct termios raw;
 	long page = sysconf(_SC_PAGESIZE);
+	bool keep = logo_there();
 	size_t i;
+	int was;
 
-	console_find();
+	console_find(keep);
+	/* The login screen and the desktop leave their picture there. */
+	if (!keep && session_goes_on() && ioctl(tty, KDGETMODE, &was) == 0)
+		keep = was == KD_GRAPHICS;
 	if (ioctl(tty, FBIOGTYPE, &type) < 0 ||
 	    ioctl(tty, FBIO_GETLINEWIDTH, &fb_stride) < 0)
 		die("this console can't show pictures. Start the computer "
@@ -457,9 +510,7 @@ output_console(void)
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGHUP, &sa, NULL);
-	tcgetattr(tty, &old_termios);
-	changed = true;
-	atexit(console_restore);
+	console_hold();
 	for (i = 0; i < sizeof(crashes) / sizeof(*crashes); i++)
 		signal(crashes[i], on_crash);
 	raw = old_termios;
@@ -468,7 +519,6 @@ output_console(void)
 	if (ioctl(tty, VT_SETMODE, &mode) < 0)
 		die("can't take over the console: %s", strerror(errno));
 	log_begin();
-	ioctl(tty, KDSETMODE, KD_GRAPHICS);
 	redraw_at = now_ms() + 100;
 
 	output = (struct output){ .name = "console", .w = type.fb_width,
@@ -476,6 +526,8 @@ output_console(void)
 	    .present = console_present, .fds = console_fds,
 	    .dispatch = console_dispatch, .timeout = console_timeout,
 	    .close = console_close };
+	if (keep)
+		output.before = console_look(output.w, output.h);
 	return true;
 }
 
