@@ -599,6 +599,41 @@ def computer():
 
 
 @icon
+def sound():
+    """A loudspeaker in its box"""
+    box = grad((0, "#f7f9fb"), (.5, "#c3ccd5"), (1, "#7d8995"))
+    front = grad((0, "#5a6672"), (1, "#20272f"))
+    cone = ball((0, "#8b97a3"), (.55, "#3f4a55"), (1, "#11161b"))
+    out = floor(64, 119, 40, 7) + rect(27, 6, 74, 112, 9, box, "#4b5661", 1.6)
+    out += rect(33, 12, 62, 100, 5, front, "#1a2027", 1.4)
+    for y, r in ((34, 14), (78, 26)):
+        out += oval(64, y, r, r, grad((0, "#e9eef2"), (1, "#76828e")),
+                    "#161b20", 1.2)
+        out += oval(64, y, r * .82, r * .82, cone)
+        out += oval(64, y, r * .34, r * .34,
+                    ball((0, "#a8dcff"), (.5, "#2a70d8"), (1, "#0c2470")))
+    return out + path("M35 14H93V46Q62 50 35 74Z",
+                      grad((0, "#ffffff60"), (1, "#ffffff10")))
+
+
+@icon
+def network():
+    """A ball that sends, with waves on both sides"""
+    metal = grad((0, "#f7f9fb"), (.5, "#aab5c0"), (1, "#5e6a76"), b=(1, 0))
+    out = floor(64, 118, 36, 7)
+    out += path("M57 58H71L80 112Q64 120 48 112Z", metal, "#46525e", 1.5)
+    out += path("M54 84H75", edge="#5e6a76", w=2.4)
+    for r, w in ((26, 8), (44, 8.5)):
+        d = (f"M{64 - r * .78} {44 - r * .72}A{r} {r} 0 0 0 {64 - r * .78} "
+             f"{44 + r * .72}M{64 + r * .78} {44 - r * .72}A{r} {r} 0 0 1 "
+             f"{64 + r * .78} {44 + r * .72}")
+        out += path(d, edge="#0c3f86", w=w + 3) + path(d, edge="#2f86e0", w=w)
+        out += path(d, edge="#a8dcff", w=w * .3)
+    return out + oval(64, 44, 15, 15, ball((0, "#d4f7ff"), (.45, "#2f86e0"),
+                                            (1, "#0c2470")), "#0c2470", 1.6)
+
+
+@icon
 def snake():
     face = (rect(7, 9, 114, 108, 12, steel(), "#4a5561", 1.8) +
             rect(15, 17, 98, 92, 7, grad((0, "#2f4438"), (1, "#0a130d")),

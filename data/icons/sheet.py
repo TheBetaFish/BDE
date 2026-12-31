@@ -18,7 +18,7 @@ import draw
 # The order of enum icon in src/desk.h, and the sizes in src/look.c
 NAMES = """terminal folder_ file picture info power restart quit settings editor
 calculator monitor paint mines brush cut copy paste trash camera home documents
-downloads pictures computer""".split()
+downloads pictures computer sound network""".split()
 SIZES = (64, 48, 32, 24, 20, 16)
 APPS = ("clock", "snake", "tasks")
 BIG = 512

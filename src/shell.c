@@ -9,10 +9,14 @@
 #include <strings.h>
 #include <time.h>
 
+#include "gate.h"
 #include "install.h"
+#include "net.h"
 #include "programs.h"
 #include "session.h"
 #include "shell.h"
+#include "sound.h"
+#include "status.h"
 #include "wall.h"
 
 /* ---- What can be started ---- */
@@ -42,6 +46,8 @@ static void set_background(void) { settings_open(PAGE_BACKGROUND); }
 static void set_look(void) { settings_open(PAGE_LOOK); }
 static void set_windows(void) { settings_open(PAGE_WINDOWS); }
 static void set_bar(void) { settings_open(PAGE_BAR); }
+static void set_sound(void) { settings_open(PAGE_SOUND); }
+static void set_network(void) { settings_open(PAGE_NETWORK); }
 static void set_input(void) { settings_open(PAGE_INPUT); }
 static void set_terminal(void) { settings_open(PAGE_TERMINAL); }
 
@@ -79,6 +85,10 @@ static const struct program others[] = {
 	    "animations shadows buttons" },
 	{ "Bar and Clock Settings", ICON_SETTINGS, set_bar,
 	    "taskbar panel time" },
+	{ "Sound Settings", ICON_SOUND, set_sound,
+	    "volume speakers headphones microphone audio" },
+	{ "Network Settings", ICON_NETWORK, set_network,
+	    "wi-fi wifi wireless internet cable" },
 	{ "Mouse and Keyboard Settings", ICON_SETTINGS, set_input,
 	    "speed scroll repeat" },
 	{ "Terminal Settings", ICON_SETTINGS, set_terminal, "font colors" },
@@ -114,15 +124,19 @@ static void popup_paint(struct surface *);
 static void calendar_paint(struct surface *);
 static void switcher_paint(struct surface *);
 static void tip_paint(struct surface *);
+static void level_paint(struct surface *);
+static void volume_paint(struct surface *);
 static void toast_paint(struct surface *);
 
-enum { MENU, CALENDAR, POPUP, SWITCHER, TIP, TOAST, OVERLAYS };
+enum { MENU, CALENDAR, VOLUME, POPUP, SWITCHER, TIP, LEVEL, TOAST, OVERLAYS };
 static struct overlay overlays[OVERLAYS] = {
 	[MENU] = { .paint = menu_paint, .rise = 14 },
 	[CALENDAR] = { .paint = calendar_paint, .rise = 14 },
+	[VOLUME] = { .paint = volume_paint, .rise = 14 },
 	[POPUP] = { .paint = popup_paint, .rise = -5 },
 	[SWITCHER] = { .paint = switcher_paint },
 	[TIP] = { .paint = tip_paint },
+	[LEVEL] = { .paint = level_paint },
 	[TOAST] = { .paint = toast_paint, .rise = 12 },
 };
 
@@ -151,7 +165,7 @@ overlay_show(int which, struct rect at)
 		motion_begin(&o->motion, at, at, 255, 255, 0);
 	else
 		motion_begin(&o->motion, from, at, 0, 255, which == MENU ||
-		    which == CALENDAR ? 150 : 100);
+		    which == CALENDAR || which == VOLUME ? 150 : 100);
 	if (o->motion.length == 0)
 		damage(grown(at, SHADOW));
 	o->at = at;
@@ -195,8 +209,8 @@ panel(struct surface *s)
 
 /* ---- The bar ---- */
 
-enum part { PART_NONE, PART_START, PART_PIN, PART_TASK, PART_CLOCK,
-	PART_REST };
+enum part { PART_NONE, PART_START, PART_PIN, PART_TASK, PART_NET,
+	PART_SOUND, PART_CLOCK, PART_REST };
 
 static struct slot {
 	enum part part;
@@ -264,6 +278,10 @@ bar_layout(void)
 	int h = bar_size(), icon = h + 2, x = h + 18, n = 0, i, pins;
 	int clock = text_width(clock_text, bar_font(), TEXT_BOLD) + 24;
 	int room, each, most = settings.bar_names ? 176 : icon;
+	int sign = h >= 50 ? 38 : 32, signs = 0;
+
+	signs = ((net_here() ? 1 : 0) + (sound.here ? 1 : 0)) * sign;
+	clock += signs > 0 ? signs + 4 : 0;
 
 	slots[n++] = (struct slot){ PART_START, 0, { 0, 0, x, h } };
 	pins = programs_pinned(pinned, 24);
@@ -286,8 +304,18 @@ bar_layout(void)
 	for (i = 0; i < nwindows; i++, x += each)
 		slots[n++] = (struct slot){ PART_TASK, i, { x + 2, 4, each - 4,
 		    h - 8 } };
-	slots[n++] = (struct slot){ PART_CLOCK, 0, { screen->w - clock, 0,
-	    clock, h } };
+	x = screen->w - clock;
+	if (net_here()) {
+		slots[n++] = (struct slot){ PART_NET, 0, { x, 0, sign, h } };
+		x += sign;
+	}
+	if (sound.here) {
+		slots[n++] = (struct slot){ PART_SOUND, 0, { x, 0, sign, h } };
+		x += sign;
+	}
+	x += signs > 0 ? 4 : 0;
+	slots[n++] = (struct slot){ PART_CLOCK, 0, { x, 0, screen->w - x,
+	    h } };
 	nslots = n;
 }
 
@@ -344,6 +372,8 @@ shell_start(void)
 	if (logo_menu == NULL)
 		die("no memory");
 }
+
+static bool net_menu_open(void);
 
 static void
 bar_paint(void)
@@ -405,6 +435,27 @@ bar_paint(void)
 				    0x40ffffff);
 			program_draw(s, pinned[p->index], r.x + (r.w - icon) /
 			    2, r.y + (r.h - icon) / 2, icon);
+		} else if (p->part == PART_NET || p->part == PART_SOUND) {
+			int size = h >= 50 ? 24 : h >= 40 ? 20 : 17;
+			int x = r.x + (r.w - size) / 2, y = (h + 1 - size) / 2;
+			bool open = p->part == PART_SOUND ?
+			    overlays[VOLUME].open : net_menu_open();
+			int back = !glass && !theme.dark;
+
+			if (hot || open)
+				round_fill(s, (struct rect){ r.x + 1, 4, r.w -
+				    2, h - 8 }, round, round, 0x60ffffff,
+				    0x38ffffff);
+			/* The light edge that letters have on steel */
+			for (; back >= 0; back--) {
+				uint32_t c = back ? 0x90ffffff : ink;
+
+				if (p->part == PART_NET)
+					sign_net(s, x, y + back, size, c);
+				else
+					sign_sound(s, x, y + back, size,
+					    sound.volume, sound.muted, c);
+			}
 		} else if (p->part == PART_CLOCK) {
 			int y = (h + 10) / 2;
 
@@ -515,8 +566,8 @@ static struct {
 	struct {
 		enum icon icon;
 		char label[64], hint[24];
-		int cmd;
-		bool line, off, checked;
+		int cmd, bars;
+		bool line, off, checked, locked;
 	} items[POPUP_MOST];
 	int n, hover, x, y;
 	bool moved, icons;
@@ -566,8 +617,13 @@ popup_paint(struct surface *s)
 			icon_draw(s, popup.items[i].icon, r.x + 8, r.y + 4,
 			    17);
 		}
-		text(s, r.x + left, r.y + 17, popup.items[i].label, 14, 0,
-		    ink);
+		text_fit(s, r.x + left, r.y + 17, r.w - left - 8,
+		    popup.items[i].label, 14, 0, ink);
+		if (popup.items[i].bars > 0)
+			sign_wifi(s, r.x + r.w - 27, r.y + 3, 19,
+			    popup.items[i].bars, ink);
+		if (popup.items[i].locked)
+			sign_lock(s, r.x + r.w - 44, r.y + 5, 14, ink);
 		if (popup.items[i].hint[0] != '\0')
 			text(s, r.x + r.w - 10 - text_width(
 			    popup.items[i].hint, 12, 0), r.y + 17,
@@ -591,17 +647,23 @@ popup_open(const struct item *items, int n, void (*chosen)(unsigned, int),
 		popup.items[i].cmd = items[i].cmd;
 		popup.items[i].off = items[i].off;
 		popup.items[i].checked = items[i].checked;
+		popup.items[i].bars = items[i].bars;
+		popup.items[i].locked = items[i].locked;
 		snprintf(popup.items[i].label, sizeof(popup.items[i].label),
 		    "%s", items[i].label != NULL ? items[i].label : "");
 		snprintf(popup.items[i].hint, sizeof(popup.items[i].hint),
 		    "%s", items[i].hint != NULL ? items[i].hint : "");
 		icons |= items[i].icon != ICON_NONE;
 		wide = text_width(popup.items[i].label, 14, 0) + 66;
+		if (items[i].bars > 0)
+			wide += 48;
 		if (items[i].hint != NULL)
 			wide += text_width(items[i].hint, 12, 0) + 24;
 		w = wide > w ? wide : w;
 		h += items[i].label == NULL ? POPUP_GAP : POPUP_ROW;
 	}
+	if (w > 380)
+		w = 380;
 	popup.icons = icons;
 	popup.chosen = chosen;
 	popup.id = id;
@@ -619,6 +681,7 @@ popup_open(const struct item *items, int n, void (*chosen)(unsigned, int),
 		    bar_size() - h - 4;
 	overlay_hide(MENU);
 	overlay_hide(CALENDAR);
+	overlay_hide(VOLUME);
 	overlay_hide(TIP);
 	overlays[POPUP].open = false;
 	overlay_show(POPUP, (struct rect){ x < 4 ? 4 : x, y < 4 ? 4 : y, w,
@@ -955,11 +1018,11 @@ static void
 pin_menu(const struct program *p)
 {
 	struct item items[] = {
-		{ p->icon == ICON_APP ? ICON_NONE : p->icon, "Open", NULL,
-		    PIN_OPEN, false, false },
+		{ .icon = p->icon == ICON_APP ? ICON_NONE : p->icon,
+		    .label = "Open", .cmd = PIN_OPEN },
 		{ 0 },
-		{ ICON_NONE, program_pinned(p) ? "Remove From Bar" :
-		    "Keep in Bar", NULL, PIN_TOGGLE, false, false },
+		{ .label = program_pinned(p) ? "Remove From Bar" : "Keep in Bar",
+		    .cmd = PIN_TOGGLE },
 	};
 
 	pin_about = p;
@@ -1203,6 +1266,326 @@ calendar_toggle(void)
 	bar_changed();
 }
 
+/* ---- Networks ---- */
+
+enum { NET_ROWS = 14, N_OTHER = 100, N_ON, N_OFF, N_GET, N_SETTINGS };
+
+/* The list stays in its order while it's open, so that nobody joins another
+ * network than the one they were about to click. */
+static struct {
+	char names[NET_ROWS][SPOT_NAME];
+	int n, x, y;
+	enum net_wifi wifi;
+	bool getting;
+	char name[SPOT_NAME];
+} net_list;
+
+static void
+net_chosen(unsigned id, int cmd)
+{
+	(void)id;
+	if (cmd < net_list.n)
+		net_choose(net_list.names[cmd]);
+	else if (cmd == N_OTHER)
+		wifi_other_open();
+	else if (cmd == N_ON || cmd == N_OFF)
+		net_do(cmd == N_ON ? NET_ON : NET_OFF);
+	else if (cmd == N_GET)
+		net_do(NET_FIRMWARE);
+	else if (cmd == N_SETTINGS)
+		set_network();
+}
+
+static bool
+net_menu_open(void)
+{
+	return overlays[POPUP].open && popup.chosen == net_chosen;
+}
+
+static bool
+net_list_add(void)
+{
+	bool any = false;
+	int i, j;
+
+	for (i = 0; i < net.nspots && net_list.n < NET_ROWS; i++) {
+		for (j = 0; j < net_list.n; j++)
+			if (strcmp(net_list.names[j], net.spots[i].name) == 0)
+				break;
+		if (j < net_list.n || net.spots[i].strange)
+			continue;
+		memcpy(net_list.names[net_list.n++], net.spots[i].name,
+		    SPOT_NAME);
+		any = true;
+	}
+	return any;
+}
+
+static void
+net_menu_show(void)
+{
+	struct item items[NET_ROWS + 8] = { 0 };
+	bool lit = net.wifi >= WIFI_STARTING;
+	int n = 0, i;
+
+	items[n].label = net_words();
+	items[n++].off = true;
+	n++;
+	for (i = 0; i < net_list.n && lit; i++) {
+		const struct net_spot *p = net_find(net_list.names[i]);
+
+		items[n].label = net_list.names[i];
+		items[n].cmd = i;
+		items[n].bars = p != NULL ? p->bars : 1;
+		items[n].locked = p != NULL && p->locked;
+		items[n].off = p == NULL;
+		items[n++].checked = net.wifi >= WIFI_ADDRESS &&
+		    strcmp(net.name, net_list.names[i]) == 0;
+	}
+	if (net_list.n > 0 && lit)
+		n++;
+	if (lit)
+		items[n++] = (struct item){ .label =
+		    "Other Network\xe2\x80\xa6", .cmd = N_OTHER };
+	if (net.wifi == WIFI_DRIVER)
+		items[n++] = (struct item){ .label = "Get What the Card Needs",
+		    .cmd = N_GET, .off = net.getting };
+	if (net.wifi >= WIFI_OFF)
+		items[n++] = (struct item){ .label = lit ? "Turn Wi-Fi Off" :
+		    "Turn Wi-Fi On", .cmd = lit ? N_OFF : N_ON };
+	items[n++] = (struct item){ .icon = ICON_NETWORK,
+	    .label = "Network Settings", .cmd = N_SETTINGS };
+	net_list.wifi = net.wifi;
+	net_list.getting = net.getting;
+	memcpy(net_list.name, net.name, SPOT_NAME);
+	popup_open(items, n, net_chosen, 0);
+}
+
+static void
+net_menu(void)
+{
+	net_do(NET_SCAN);
+	net_list.n = 0;
+	net_list.x = point_x;
+	net_list.y = point_y;
+	net_list_add();
+	net_menu_show();
+	bar_changed();
+}
+
+/* Something about the networks is different. */
+static void
+net_changed(void)
+{
+	int x = point_x, y = point_y, hover = popup.hover;
+	bool moved = popup.moved;
+
+	bar_changed();
+	if (!net_menu_open() || (!net_list_add() && net_list.wifi == net.wifi &&
+	    net_list.getting == net.getting && strcmp(net_list.name,
+	    net.name) == 0))
+		return;
+	/* The same menu again, in the same place */
+	damage(grown(overlays[POPUP].at, SHADOW));
+	point_x = net_list.x;
+	point_y = net_list.y;
+	net_menu_show();
+	motion_begin(&overlays[POPUP].motion, overlays[POPUP].at,
+	    overlays[POPUP].at, 255, 255, 0);
+	point_x = x;
+	point_y = y;
+	popup.moved = moved;
+	popup.hover = popup_find(x, y);
+	if (popup.hover < 0 && hover < popup.n)
+		popup.hover = hover;
+}
+
+/* ---- Sound ---- */
+
+enum { VOLUME_W = 300 };
+
+static struct ui volume_ui;
+static int64_t level_until;
+
+/* Lay out the panel, and draw it or handle the mouse. Gives back its height. */
+static int
+volume_do(struct surface *s, const struct mouse *m)
+{
+	struct ui *u = &volume_ui;
+	struct rect sign = { 12, 12, 34, 32 };
+	int v = sound.volume, i, state;
+	char say[16];
+	bool more = false;
+
+	ui_begin(u, s, m, 12, 12, VOLUME_W - 24);
+	state = ui_touch(u, sign);
+	if (state & UI_CLICK) {
+		sound_mute(!sound.muted);
+		settings_dirty(PAGE_SOUND);
+	}
+	if (s != NULL) {
+		raised_draw(s, sign, bend(6), state & UI_HOT ? state : 0,
+		    BUTTON_PLAIN);
+		sign_sound(s, sign.x + 7, sign.y + 6, 20, sound.volume,
+		    sound.muted, theme.mark);
+		snprintf(say, sizeof(say), "%d", sound.volume);
+		steel_text(s, VOLUME_W - 14 - text_width(say, 14, TEXT_BOLD),
+		    33, say, 14, TEXT_BOLD, theme.ink);
+	}
+	u->width = VOLUME_W - 24 - 38;
+	if (ui_slider(u, "", 0, 100, 1, NULL, &v)) {
+		sound_volume(v);
+		settings_dirty(PAGE_SOUND);
+	}
+	u->width = VOLUME_W - 24;
+	u->y = 54;
+	if (sound.ncards > 1) {
+		if (s != NULL)
+			groove_draw(s, 10, u->y, VOLUME_W - 20);
+		u->y += 7;
+		for (i = 0; i < sound.ncards; i++) {
+			struct rect r = { 5, u->y, VOLUME_W - 10, 28 };
+			bool on = sound.cards[i].unit == sound.unit;
+
+			state = ui_touch(u, r);
+			if ((state & UI_CLICK) && !on) {
+				sound_pick(sound.cards[i].unit);
+				settings_dirty(PAGE_SOUND);
+			}
+			u->y += r.h;
+			if (s == NULL)
+				continue;
+			if (state & UI_HOT)
+				accent_fill(s, r, false);
+			if (on) {
+				uint32_t ink = state & UI_HOT ? 0xffffffff :
+				    theme.ink;
+
+				line(s, r.x + 11, r.y + 14, r.x + 14.5f, r.y +
+				    18, 2, ink);
+				line(s, r.x + 14.5f, r.y + 18, r.x + 21, r.y +
+				    9, 2, ink);
+			}
+			text_fit(s, r.x + 31, r.y + 19, r.w - 40,
+			    sound.cards[i].name, 14, 0, state & UI_HOT ?
+			    0xffffffff : theme.ink);
+		}
+		u->y += 6;
+	}
+	if (ui_button(u, (struct rect){ 12, u->y, VOLUME_W - 24, 28 },
+	    "Sound Settings", BUTTON_PLAIN))
+		more = true;
+	i = u->y + 28 + 12;
+	ui_end(u);
+	if (more) {
+		shell_close();
+		set_sound();
+	}
+	return i;
+}
+
+static void
+volume_paint(struct surface *s)
+{
+	panel(s);
+	volume_do(s, NULL);
+}
+
+static void
+volume_show(void)
+{
+	struct rect area = work_area();
+	int h = volume_do(NULL, NULL);
+
+	overlay_show(VOLUME, (struct rect){ screen->w - VOLUME_W - 6,
+	    settings.bar_top ? area.y + 6 : area.h - h - 6, VOLUME_W, h });
+	bar_changed();
+}
+
+static void
+volume_toggle(void)
+{
+	bool open = overlays[VOLUME].open;
+
+	shell_close();
+	volume_ui = (struct ui){ 0 };
+	if (!open)
+		volume_show();
+}
+
+/* True if the mouse is in there. */
+static bool
+volume_mouse(enum mouse_what what, int button)
+{
+	struct rect at = overlays[VOLUME].at;
+	struct mouse m = { .what = what, .x = point_x - at.x, .y = point_y -
+	    at.y, .button = button, .held = volume_ui.active != 0 };
+	int hot = volume_ui.hot, active = volume_ui.active;
+	struct sound was = sound;
+
+	if (!overlays[VOLUME].open || (!rect_has(at, point_x, point_y) &&
+	    active == 0 && hot == 0))
+		return false;
+	volume_do(NULL, &m);
+	if (volume_ui.hot != hot || volume_ui.active != active ||
+	    memcmp(&was, &sound, sizeof(was)) != 0) {
+		overlay_dirty(VOLUME);
+		bar_changed();
+	}
+	/* It's heard how loud it is now. */
+	if (what == MOUSE_UP && active != 0 && was.volume != sound.volume)
+		sound_try();
+	return active != 0 || rect_has(at, point_x, point_y);
+}
+
+/* Shown for a moment when the volume is changed without the panel */
+static void
+level_paint(struct surface *s)
+{
+	struct rect track = { 56, 25, s->w - 56 - 60, 10 };
+	char say[8];
+
+	surface_clear(s, 0);
+	pane(s, (struct rect){ 0, 0, s->w, s->h }, bend(8), theme.pane_top,
+	    theme.pane_bottom, 0);
+	sign_sound(s, 16, 16, 28, sound.volume, sound.muted, theme.pane_ink);
+	round_fill(s, track, bend(5), bend(5), 0x60000000, 0x60000000);
+	if (!sound.muted && sound.volume > 0) {
+		track.w = track.w * sound.volume / 100;
+		round_fill(s, track, bend(5), bend(5), theme.accent_top,
+		    theme.accent_bottom);
+	}
+	snprintf(say, sizeof(say), "%d", sound.volume);
+	text(s, s->w - 16 - text_width(say, 16, TEXT_BOLD), 36, sound.muted ?
+	    "Off" : say, 16, TEXT_BOLD, theme.pane_ink);
+}
+
+static void
+volume_step(int by)
+{
+	if (by == 0)
+		sound_mute(!sound.muted);
+	else
+		sound_volume(sound.volume + by);
+	bar_changed();
+	settings_dirty(PAGE_SOUND);
+	if (overlays[VOLUME].open) {
+		overlay_dirty(VOLUME);
+		return;
+	}
+	level_until = now_ms() + 1400;
+	overlay_show(LEVEL, (struct rect){ (screen->w - 300) / 2,
+	    settings.bar_top ? bar_size() + 24 : screen->h - bar_size() - 84,
+	    300, 60 });
+}
+
+void
+volume_key(int which)
+{
+	if (sound.here)
+		volume_step(which * 5);
+}
+
 /* ---- Going through the windows with Alt and Tab ---- */
 
 static struct {
@@ -1293,6 +1676,13 @@ tip_show(void)
 	else if (over.part == PART_TASK && over.index < nwindows)
 		snprintf(tip_text, sizeof(tip_text), "%s",
 		    tasks[over.index]->title);
+	else if (over.part == PART_NET)
+		snprintf(tip_text, sizeof(tip_text), "%s", net_words());
+	else if (over.part == PART_SOUND && sound.muted)
+		snprintf(tip_text, sizeof(tip_text), "The sound is off");
+	else if (over.part == PART_SOUND)
+		snprintf(tip_text, sizeof(tip_text), "Volume: %d",
+		    sound.volume);
 	else
 		return;
 	r.w = text_width(tip_text, 13, 0) + 20;
@@ -1397,6 +1787,25 @@ shell_timeout(int64_t now)
 		clock_gettime(CLOCK_REALTIME, &ts);
 		wait = 1001 - (int)(ts.tv_nsec / 1000000);
 	}
+	net_watch(net_menu_open() || settings_shows(PAGE_NETWORK));
+	if (net_step(now)) {
+		net_changed();
+		settings_dirty(PAGE_NETWORK);
+	}
+	if (sound_step(now)) {
+		bar_changed();
+		if (overlays[VOLUME].open)
+			volume_show();
+		settings_dirty(PAGE_SOUND);
+	}
+	if ((net_menu_open() || settings_shows(PAGE_NETWORK)) && wait > 500)
+		wait = 500;
+	if (overlays[LEVEL].open) {
+		if (now >= level_until)
+			overlay_hide(LEVEL);
+		else if (level_until - now < wait)
+			wait = (int)(level_until - now);
+	}
 	if (overlays[TOAST].open) {
 		if (now >= toast_until)
 			overlay_hide(TOAST);
@@ -1437,7 +1846,7 @@ bool
 shell_open(void)
 {
 	return overlays[MENU].open || overlays[POPUP].open ||
-	    overlays[CALENDAR].open;
+	    overlays[CALENDAR].open || overlays[VOLUME].open;
 }
 
 void
@@ -1446,6 +1855,7 @@ shell_close(void)
 	overlay_hide(MENU);
 	overlay_hide(POPUP);
 	overlay_hide(CALENDAR);
+	overlay_hide(VOLUME);
 	overlay_hide(TIP);
 	tip_at = 0;
 	bar_changed();
@@ -1462,7 +1872,8 @@ shell_forget(void)
 static void
 set_over(struct slot now)
 {
-	bool names = now.part == PART_PIN || (now.part == PART_TASK &&
+	bool names = now.part == PART_PIN || now.part == PART_NET ||
+	    now.part == PART_SOUND || (now.part == PART_TASK &&
 	    (!settings.bar_names || now.r.w < 60));
 
 	if (now.part == over.part && now.index == over.index)
@@ -1512,6 +1923,10 @@ shell_point(int x, int y)
 	}
 	if (overlays[MENU].open)
 		menu_point(x, y);
+	if (volume_mouse(MOUSE_MOVE, 0)) {
+		set_over((struct slot){ 0 });
+		return true;
+	}
 	for (i = 0; i <= POPUP; i++) {
 		o = &overlays[i];
 		if (o->open && rect_has(o->at, x, y)) {
@@ -1536,6 +1951,8 @@ shell_press(int button)
 		    point_y)) {
 			if (i == POPUP)
 				popup.moved = true;
+			if (i == VOLUME)
+				volume_mouse(MOUSE_DOWN, button);
 			return true;	/* done when it's let go */
 		}
 	at = bar_find(point_x, point_y);
@@ -1545,6 +1962,14 @@ shell_press(int button)
 	}
 	if (at.part == PART_CLOCK && button == 1) {
 		calendar_toggle();
+		return true;
+	}
+	if (at.part == PART_SOUND && button == 1) {
+		volume_toggle();
+		return true;
+	}
+	if (at.part == PART_NET && button == 1 && net_menu_open()) {
+		shell_close();
 		return true;
 	}
 	if (shell_open())
@@ -1560,6 +1985,15 @@ shell_press(int button)
 	case PART_CLOCK:
 		if (button == 3)
 			clock_menu();
+		break;
+	case PART_NET:
+		net_menu();
+		break;
+	case PART_SOUND:
+		if (button == 2)
+			volume_step(0);
+		else
+			set_sound();
 		break;
 	case PART_PIN:
 		if (button == 3)
@@ -1614,6 +2048,8 @@ shell_release(int button)
 			menu_start(menu.found[menu.hover]);
 		return true;
 	}
+	if (volume_mouse(MOUSE_UP, button))
+		return true;
 	at = overlays[CALENDAR].at;
 	if (overlays[CALENDAR].open && rect_has(at, point_x, point_y)) {
 		if (calendar.over != 0)
@@ -1634,6 +2070,9 @@ shell_wheel(float steps)
 		menu_scroll(menu.top + (steps > 0 ? -1 : 1));
 		menu_point(point_x, point_y);
 	}
+	if (over.part == PART_SOUND || (overlays[VOLUME].open &&
+	    rect_has(overlays[VOLUME].at, point_x, point_y)))
+		volume_step(steps > 0 ? 5 : -5);
 	return shell_open() || over.part != PART_NONE;
 }
 
@@ -1647,6 +2086,13 @@ shell_key(const struct key *k)
 	else if (overlays[CALENDAR].open) {
 		if (k->ch == K_LEFT || k->ch == K_RIGHT)
 			calendar_move(k->ch == K_LEFT ? -1 : 1);
+		else
+			shell_close();
+	} else if (overlays[VOLUME].open) {
+		if (k->ch == K_LEFT || k->ch == K_DOWN)
+			volume_step(-5);
+		else if (k->ch == K_RIGHT || k->ch == K_UP)
+			volume_step(5);
 		else
 			shell_close();
 	} else if (overlays[SWITCHER].open) {

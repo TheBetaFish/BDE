@@ -11,8 +11,10 @@
 
 #include "install.h"
 #include "look.h"
+#include "net.h"
 #include "programs.h"
 #include "session.h"
+#include "sound.h"
 
 /* The logo and the icons, put into the program as they are. */
 __asm__(
@@ -154,9 +156,14 @@ main(int argc, char *argv[])
 		accounts_pretend(install_here());
 		desk_login(session_pretend);
 	}
-	if (script != NULL)
+	if (script != NULL) {
+		/* A test never touches the computer's own. */
+		net_pretend(getenv("BDE_NET") != NULL ? getenv("BDE_NET") :
+		    "/nonexistent");
+		sound_pretend(getenv("BDE_SOUND") != NULL ?
+		    getenv("BDE_SOUND") : "/nonexistent");
 		output_test(script, w, h);
-	else if (!output_wayland(w, h) && !output_console())
+	} else if (!output_wayland(w, h) && !output_console())
 		die("there is no screen to use. On Linux it has to be started "
 		    "from a Wayland desktop.");
 	desk_run();

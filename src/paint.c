@@ -465,15 +465,15 @@ paint_mouse(struct window *w, const struct mouse *m)
 		side_do(w, NULL, m);
 	if (m->what == MOUSE_DOWN && m->button == 3 && !p->drawing) {
 		struct item items[] = {
-			{ ICON_NONE, "Undo", "Ctrl+Z", P_UNDO, p->nundo == 0,
-			    false },
-			{ ICON_NONE, "Redo", "Ctrl+Y", P_REDO, p->redo == 0,
-			    false },
-			{ ICON_NONE, "Clear", NULL, P_CLEAR, false, false },
+			{ .label = "Undo", .hint = "Ctrl+Z", .cmd = P_UNDO,
+		    .off = p->nundo == 0 },
+			{ .label = "Redo", .hint = "Ctrl+Y", .cmd = P_REDO,
+		    .off = p->redo == 0 },
+			{ .label = "Clear", .cmd = P_CLEAR },
 			{ 0 },
-			{ ICON_NONE, "Save", "Ctrl+S", P_SAVE, false, false },
-			{ ICON_PICTURE, "Use as Background", NULL,
-			    P_BACKGROUND, false, false },
+			{ .label = "Save", .hint = "Ctrl+S", .cmd = P_SAVE },
+			{ .icon = ICON_PICTURE, .label = "Use as Background",
+		    .cmd = P_BACKGROUND },
 		};
 
 		popup_open(items, 6, paint_do, w->id);

@@ -47,6 +47,8 @@ bool shell_open(void);			/* a menu gets the keys */
 void shell_close(void);
 void shell_forget(void);		/* a window is gone */
 void menu_toggle(void);
+/* A key for the volume: -1 down, 1 up, 0 mute */
+void volume_key(int which);
 void switcher_step(bool back);
 void switcher_done(void);
 void desktop_menu(void);

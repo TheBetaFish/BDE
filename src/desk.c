@@ -2221,6 +2221,12 @@ type_key(int code, bool again)
 {
 	struct key k = key_from_code(code, mods, caps);
 
+	/* These are the desktop's, whatever is in front. */
+	if (code >= 113 && code <= 115) {
+		if (code != 113 || !again)
+			volume_key(code == 113 ? 0 : code == 114 ? -1 : 1);
+		return;
+	}
 	if (gate_shut()) {
 		if (k.ch != 0 && k.ch != K_SUPER)
 			gate_key(&k);

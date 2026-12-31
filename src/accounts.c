@@ -6,15 +6,6 @@
 
 #include "accounts.h"
 
-void
-forget(void *p, size_t n)
-{
-	volatile char *c = p;
-
-	while (n-- > 0)
-		*c++ = 0;
-}
-
 bool
 account_name_fits(const char *name)
 {
@@ -64,6 +55,7 @@ pretended_one(const char *name)
 #include <sys/types.h>
 #include <sys/wait.h>
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -189,6 +181,26 @@ real_password(const char *name, const char *password)
 	    "-h", "0", NULL }, password);
 }
 
+/* The devices for sound belong to a group, which an account can be without if
+ * it's from before BDE had sound. */
+void
+account_hears(const char *name)
+{
+	struct group *g = getgrnam("audio");
+	const char *wrong;
+	int i;
+
+	if (g == NULL)
+		return;
+	for (i = 0; g->gr_mem[i] != NULL; i++)
+		if (strcmp(g->gr_mem[i], name) == 0)
+			return;
+	wrong = pw_run((char *const[]){ "pw", "groupmod", "audio", "-m",
+	    (char *)name, NULL }, "");
+	if (wrong != NULL)
+		warnx("%s can't use the sound: %s", name, wrong);
+}
+
 static const char *
 real_add(const struct account *a, const char *password, bool manages)
 {
@@ -200,7 +212,7 @@ real_add(const struct account *a, const char *password, bool manages)
 		return "There already is an account with that name.";
 	wrong = pw_run((char *const[]){ "pw", "useradd", "-n", (char *)a->name,
 	    "-c", (char *)a->full, "-m", "-M", "0700", "-s", "/bin/sh", "-G",
-	    manages ? "wheel,operator,video" : "video", "-h", "0", NULL },
+	    manages ? "wheel,operator,video,audio" : "video,audio", "-h", "0", NULL },
 	    password);
 	/* root begins without a password, and nobody else should have that. */
 	if (wrong == NULL && first && real_check("root", ""))
@@ -209,6 +221,12 @@ real_add(const struct account *a, const char *password, bool manages)
 }
 
 #else
+
+void
+account_hears(const char *name)
+{
+	(void)name;
+}
 
 static int
 real_list(struct account *list, int most)
