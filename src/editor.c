@@ -606,19 +606,23 @@ menu(struct window *w)
 	struct editor *e = w->data;
 	bool none = e->cursor == e->mark;
 	struct item items[] = {
-		{ ICON_CUT, "Cut", "Ctrl+X", E_CUT, none, false },
-		{ ICON_COPY, "Copy", "Ctrl+C", E_COPY, none, false },
-		{ ICON_PASTE, "Paste", "Ctrl+V", E_PASTE,
-		    *clipboard_get() == '\0', false },
-		{ ICON_NONE, "Select All", "Ctrl+A", E_ALL, false, false },
+		{ .icon = ICON_CUT, .label = "Cut", .hint = "Ctrl+X",
+		    .cmd = E_CUT, .off = none },
+		{ .icon = ICON_COPY, .label = "Copy", .hint = "Ctrl+C",
+		    .cmd = E_COPY, .off = none },
+		{ .icon = ICON_PASTE, .label = "Paste", .hint = "Ctrl+V",
+		    .cmd = E_PASTE, .off = *clipboard_get() == '\0' },
+		{ .label = "Select All", .hint = "Ctrl+A", .cmd = E_ALL },
 		{ 0 },
-		{ ICON_NONE, "Undo", "Ctrl+Z", E_UNDO, e->done == 0, false },
-		{ ICON_NONE, "Redo", "Ctrl+Y", E_REDO, e->done ==
-		    e->nchanges, false },
+		{ .label = "Undo", .hint = "Ctrl+Z", .cmd = E_UNDO,
+		    .off = e->done == 0 },
+		{ .label = "Redo", .hint = "Ctrl+Y", .cmd = E_REDO,
+		    .off = e->done ==
+		    e->nchanges },
 		{ 0 },
-		{ ICON_NONE, "Find", "Ctrl+F", E_FIND, false, false },
-		{ ICON_NONE, "Save As\xe2\x80\xa6", "Ctrl+Shift+S", E_SAVE_AS,
-		    false, false },
+		{ .label = "Find", .hint = "Ctrl+F", .cmd = E_FIND },
+		{ .label = "Save As\xe2\x80\xa6", .hint = "Ctrl+Shift+S",
+		    .cmd = E_SAVE_AS },
 	};
 
 	popup_open(items, sizeof(items) / sizeof(*items), editor_do, w->id);

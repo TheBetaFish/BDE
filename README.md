@@ -14,6 +14,8 @@ the system's own, and all of the following is this project's own code:
   was clicked: the background, a title, the bar, a file, a text
 - eight backgrounds, drawn to fit any screen, or a PNG or JPEG of your own;
   the planet turns, with asteroids and a moon around it
+- Wi-Fi: a list of the networks in the bar, passwords, and the networks it knows
+- sound: how loud it is, in the bar and by the keyboard's keys, and where it goes
 - the typeface, plain and straight, sharp at every size, with the letters of the
   languages written in Latin, Greek and Cyrillic. It's also made into font
   files, Bryair Sans and Bryair Mono, for all other programs.
@@ -63,6 +65,20 @@ people, who each have their own files and settings. Someone who "can change the
 system" can become root with `su` in a terminal. root's password is the first
 account's.
 
+## Wi-Fi and sound
+
+On bryairBSD, the sign next to the clock has the networks that are there. A network
+that was joined once is joined again by itself. `wpa_supplicant` does the encryption,
+and keeps the passwords where only root can read them. Networks with a user's name
+and a password of its own, as companies have, can't be joined yet, and neither can
+those that only have WPA3. A card may need firmware that isn't free: Settings,
+Network gets it, over a cable.
+
+The speaker has the volume, and the wheel changes it, too. Settings, Sound chooses
+between speakers and headphones, plays a sound to try them, and has the microphone.
+
+In the window on Linux, the desktop around it does all this, so neither is there.
+
 ## Making it yours
 
 Right-click the background, or press Super+I. There are light and dark colors,
@@ -89,6 +105,7 @@ picture. It begins anew at every start.
 | Super+M, Super+D | minimize this window, or all |
 | Alt+Tab | the next window |
 | Super+drag | move a window from anywhere in it |
+| Volume keys | louder, quieter, mute |
 | Print Screen | save a picture of the screen in Pictures |
 | Ctrl+Shift+C, Ctrl+Shift+V | copy and paste in the terminal |
 | Ctrl+Shift+plus, Ctrl+minus | bigger and smaller letters in the terminal |
@@ -174,10 +191,11 @@ keys that are meant for it. It is disconnected when it breaks the rules.
 - the graphics card on bryairBSD, which needs a driver for it first, and then a
   way to the screen that doesn't go through the console
 - programs made for X11
-- running it as a normal user, and a login screen
 - keyboard layouts other than US, and typing accents (they can be pasted)
 - touchpads that report fingers, more than one screen, changing the resolution
-- sound, network settings, a web browser of its own
+- networks of companies and those that only have WPA3; Bluetooth
+- a volume for each program
+- a web browser of its own
 - the letters of Chinese, Arabic and many others, and emoji, show as a box
 
 ## How it draws
@@ -251,6 +269,7 @@ costs something: about 6% of one core on a screen of 1280x800, 16% on 1920x1080 
 | `src/gate.c` | the login screen and the locked screen |
 | `src/install.c` | the installer, on bryairBSD's USB stick |
 | `src/session.c`, `src/accounts.c` | the part that's root, and the accounts |
+| `src/net.c`, `src/key.c`, `src/sound.c`, `src/status.c` | Wi-Fi, sound, and their signs in the bar |
 | `src/console.c` | screen, mouse and keyboard on bryairBSD |
 | `src/wayland.c` | a window on another desktop |
 | `src/script.c` | no screen: a script does the clicking, for tests |

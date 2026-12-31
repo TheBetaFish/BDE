@@ -85,7 +85,8 @@ code_of(const char *name)
 	    { "home", 102 }, { "end", 107 }, { "pageup", 104 },
 	    { "pagedown", 109 }, { "delete", 111 },
 	    { "insert", 110 }, { "f1", 59 }, { "f2", 60 },
-	    { "f4", 62 }, { "print", 99 } };
+	    { "f4", 62 }, { "print", 99 }, { "mute", 113 },
+	    { "quieter", 114 }, { "louder", 115 } };
 	bool shift;
 	size_t i;
 

@@ -7,6 +7,7 @@
 
 #include "gate.h"
 #include "install.h"
+#include "net.h"
 #include "session.h"
 #include "shell.h"
 
@@ -655,7 +656,8 @@ enum { FORM_W = 380 };
 
 struct about {
 	struct form form;
-	bool person;		/* a new one, or else a new password */
+	bool (*go)(struct about *);	/* true if that's all */
+	char spot[SPOT_NAME];		/* the Wi-Fi network */
 };
 
 static int
@@ -673,8 +675,9 @@ about_do(struct window *w, struct surface *s, const struct mouse *m)
 }
 
 static bool
-person_go(struct form *f)
+person_go(struct about *a)
 {
+	struct form *f = &a->form;
 	struct account new;
 	const char *wrong;
 
@@ -690,8 +693,9 @@ person_go(struct form *f)
 }
 
 static bool
-password_go(struct form *f)
+password_go(struct about *a)
 {
+	struct form *f = &a->form;
 	const char *wrong;
 
 	if (form_text(f, 1)[0] == '\0')
@@ -710,14 +714,49 @@ password_go(struct form *f)
 	return false;
 }
 
+/* What can be a password for Wi-Fi: 8 to 63 characters, or 64 digits that are
+ * the key itself */
+static bool
+wifi_password(const char *p)
+{
+	size_t n = strlen(p), i;
+
+	for (i = 0; i < n; i++)
+		if (p[i] < ' ' || p[i] > '~')
+			return false;
+	return (n >= 8 && n <= 63) || (n == 64 && strspn(p,
+	    "0123456789abcdefABCDEF") == 64);
+}
+
+static bool
+wifi_go(struct about *a)
+{
+	struct form *f = &a->form;
+	bool other = a->spot[0] == '\0';
+	int row = f->n - 1;
+	const char *name = other ? form_text(f, 0) : a->spot;
+	const char *password = form_text(f, row);
+
+	if (name[0] == '\0' || strlen(name) >= SPOT_NAME)
+		form_wrong(f, name[0] == '\0' ? "What is it called?" :
+		    "Names of networks aren't that long.", 0);
+	else if (!(other && password[0] == '\0') && !wifi_password(password))
+		form_wrong(f, "It has at least 8 letters, digits or signs.",
+		    row);
+	else {
+		net_join(name, password, other);
+		return true;
+	}
+	return false;
+}
+
 /* What a key or the mouse has asked for */
 static void
 about_answer(struct window *w, int what)
 {
 	struct about *a = w->data;
 
-	if (what == FORM_CANCEL || (what == FORM_GO && (a->person ? person_go(
-	    &a->form) : password_go(&a->form)))) {
+	if (what == FORM_CANCEL || (what == FORM_GO && a->go(a))) {
 		window_close(w);
 		return;
 	}
@@ -782,6 +821,7 @@ password_open(void)
 
 	if (a == NULL)
 		return;
+	a->go = password_go;
 	a->form.name = a->form.full = -1;
 	form_add(&a->form, "The password you have now", true);
 	form_add(&a->form, "New password", true);
@@ -798,7 +838,7 @@ person_open(void)
 
 	if (a == NULL)
 		return;
-	a->person = true;
+	a->go = person_go;
 	form_add(&a->form, "Their name", false);
 	form_add(&a->form, "User name", false);
 	form_add(&a->form, "Password", true);
@@ -810,4 +850,57 @@ person_open(void)
 	a->form.button = "Add";
 	a->form.cancel = "Cancel";
 	about_window(a, "Add a Person");
+}
+
+/* Whether it's a new window for this, or one that's open already */
+static struct about *
+wifi_window(const char *name)
+{
+	struct window *w = NULL;
+	struct about *a;
+
+	while ((w = window_next(&about_app, w)) != NULL) {
+		a = w->data;
+		if (!w->dying && a->go == wifi_go && strcmp(a->spot, name) ==
+		    0) {
+			window_show(w);
+			return NULL;
+		}
+	}
+	a = calloc(1, sizeof(*a));
+	if (a == NULL)
+		return NULL;
+	a->go = wifi_go;
+	a->form.name = a->form.full = -1;
+	a->form.button = "Connect";
+	a->form.cancel = "Cancel";
+	snprintf(a->spot, sizeof(a->spot), "%s", name);
+	return a;
+}
+
+void
+wifi_open(const char *name, bool again)
+{
+	struct about *a = wifi_window(name);
+	char title[SPOT_NAME + 16];
+
+	if (a == NULL)
+		return;
+	form_add(&a->form, "Password for this network", true);
+	if (again)
+		form_wrong(&a->form, "That password isn't right.", 0);
+	snprintf(title, sizeof(title), "Join %s", name);
+	about_window(a, title);
+}
+
+void
+wifi_other_open(void)
+{
+	struct about *a = wifi_window("");
+
+	if (a == NULL)
+		return;
+	form_add(&a->form, "Name of the network", false);
+	form_add(&a->form, "Password (empty if it has none)", true);
+	about_window(a, "Join Another Network");
 }

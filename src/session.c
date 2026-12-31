@@ -14,19 +14,21 @@
 #include "session.h"
 
 enum what { ASK_WHO, ASK_DEVICE, ASK_POWER, ASK_RESTART, ASK_CHECK,
-	ASK_PASSWORD, ASK_ADD };
+	ASK_PASSWORD, ASK_ADD, ASK_NET };
 
 struct ask {
 	enum what what;
 	int number, manages;
 	struct account account;
 	char mine[SECRET_SIZE], password[SECRET_SIZE];
+	struct net_ask net;
 };
 
 struct answer {
 	bool good;
 	struct account account;
 	char wrong[160];
+	struct net_state net;
 };
 
 static int link_fd = -1;
@@ -197,6 +199,25 @@ session_power(bool restart)
 		ask(&a, &back, NULL);
 	else if (!pretending && output.real)	/* never from a test */
 		power(restart);
+}
+
+bool
+session_net(struct net_ask *net_ask, struct net_state *state)
+{
+	struct ask a = { .what = ASK_NET, .net = *net_ask };
+	struct answer back;
+	bool good = link_fd >= 0;
+
+	if (good)
+		good = ask(&a, &back, NULL);
+	else if (output.real) {		/* started by hand, and never a test */
+		net_serve(&a.net, &back.net);
+		good = true;
+	}
+	forget(&a, sizeof(a));
+	if (good)
+		*state = back.net;
+	return good;
 }
 
 static const char *
@@ -371,6 +392,9 @@ serve_one(int fd, const struct account *user, struct ask *a)
 	case ASK_ADD:
 		wrong = account_do(user->name, a);
 		break;
+	case ASK_NET:
+		net_serve(&a->net, &back.net);
+		break;
 	default:
 		wrong = "That isn't known here.";
 	}
@@ -523,6 +547,7 @@ session_run(const char *program, const char *name)
 	    pw->pw_gecos, ","), pw->pw_gecos);
 	if (user.full[0] == '\0')
 		snprintf(user.full, sizeof(user.full), "%s", user.name);
+	account_hears(user.name);
 	tty_give(pw->pw_uid, pw->pw_gid);
 	pid = fork();
 	if (pid == 0)

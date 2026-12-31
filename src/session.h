@@ -8,6 +8,7 @@
 #define SESSION_H
 
 #include "accounts.h"
+#include "net.h"
 
 /* From the desktop's side */
 void session_start(void);
@@ -18,6 +19,8 @@ bool session_goes_on(void);
 const struct account *session_who(void);
 int session_device(int number);		/* /dev/input/eventN, or -1 */
 void session_power(bool restart);
+/* What root does about networks. False if there is nobody to ask. */
+bool session_net(struct net_ask *a, struct net_state *s);
 /* Is this the user's password? After a wrong one, the next answer is slow. */
 bool session_check(const char *password);
 /* What went wrong with these, or NULL */

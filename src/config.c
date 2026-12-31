@@ -6,12 +6,16 @@
 
 #include "gate.h"
 #include "look.h"
+#include "net.h"
 #include "programs.h"
 #include "session.h"
+#include "shell.h"
+#include "sound.h"
+#include "status.h"
 #include "wall.h"
 
-enum { SIDE = 172, WIDE = SIDE + 536, LEAST = 252, THUMB_W = 158,
-	THUMB_H = 99, PAGES = 7 };
+enum { SIDE = 172, WIDE = SIDE + 536, LEAST = 312, THUMB_W = 158,
+	THUMB_H = 99, PAGES = 9 };
 
 static const struct {
 	const char *name;
@@ -19,6 +23,7 @@ static const struct {
 } pages[PAGES] = {
 	{ "Background", ICON_PICTURE }, { "Look", ICON_BRUSH },
 	{ "Windows", ICON_COPY }, { "Bar and Clock", ICON_COMPUTER },
+	{ "Sound", ICON_SOUND }, { "Network", ICON_NETWORK },
 	{ "Mouse and Keys", ICON_SETTINGS }, { "Terminal", ICON_TERMINAL },
 	{ "Accounts", ICON_HOME },
 };
@@ -318,6 +323,188 @@ page_bar(struct ui *u)
 	return changed;
 }
 
+/* A line of text that's about something and nothing to click */
+static void
+note(struct ui *u, const char *text)
+{
+	u->y += text_lines(u->s, u->x, u->y + 2, u->width, text, 14,
+	    theme.soft) + 10;
+}
+
+/* Something to choose from a list: a tick if it's the one, and its name */
+static int
+choice_row(struct ui *u, const char *name, bool on, struct rect *r)
+{
+	int state;
+
+	*r = (struct rect){ u->x, u->y, u->width, 30 };
+	state = ui_touch(u, *r);
+	u->y += 30;
+	if (u->s == NULL)
+		return state;
+	fill(u->s, *r, theme.paper);
+	if (on)
+		accent_fill(u->s, *r, false);
+	else if (state & UI_HOT)
+		fill(u->s, *r, 0x30000000 | (theme.accent & 0xffffff));
+	if (on) {
+		line(u->s, r->x + 11, r->y + 15, r->x + 14.5f, r->y + 19, 2,
+		    0xffffffff);
+		line(u->s, r->x + 14.5f, r->y + 19, r->x + 21, r->y + 10, 2,
+		    0xffffffff);
+	}
+	text_fit(u->s, r->x + 34, r->y + 20, r->w - 170, name, 14, on ?
+	    TEXT_BOLD : 0, on ? 0xffffffff : theme.ink);
+	return state;
+}
+
+static void
+page_sound(struct ui *u)
+{
+	int v = sound.volume, on = !sound.muted, i, top, active = u->active;
+	struct rect r;
+
+	ui_heading(u, "Volume");
+	if (!sound.here) {
+		note(u, output.real ? "No sound card was found, or you may not "
+		    "use it. Log out and in again if you've just plugged one "
+		    "in." : "While the desktop is a window, the sound is set "
+		    "outside of it.");
+		return;
+	}
+	if (ui_slider(u, "Everything", 0, 100, 1, "", &v)) {
+		sound_volume(v);
+		bar_changed();
+	}
+	/* Let go of the slider: this is how loud that is. */
+	if (u->m != NULL && u->m->what == MOUSE_UP && active != 0 && active ==
+	    u->next)
+		sound_try();
+	if (ui_switch(u, "Sound", &on)) {
+		sound_mute(!on);
+		bar_changed();
+	}
+	ui_heading(u, "Where It Comes Out");
+	top = u->y;
+	for (i = 0; i < sound.ncards; i++)
+		if (choice_row(u, sound.cards[i].name, sound.cards[i].unit ==
+		    sound.unit, &r) & UI_CLICK)
+			sound_pick(sound.cards[i].unit);
+	if (u->s != NULL)
+		well_draw(u->s, (struct rect){ u->x, top, u->width, u->y -
+		    top });
+	u->y += 10;
+	if (ui_button(u, (struct rect){ u->x, u->y, 190, 30 },
+	    "Play a Test Sound", BUTTON_PLAIN))
+		sound_try();
+	u->y += 40;
+	if (!sound.records)
+		return;
+	ui_heading(u, "Microphone");
+	v = sound.microphone;
+	if (ui_slider(u, "How much it picks up", 0, 100, 1, "", &v))
+		sound_microphone(v);
+}
+
+static void
+page_network(struct ui *u)
+{
+	int on = net.wifi >= WIFI_STARTING, i, top, shown = 0, half =
+	    (u->width - 10) / 2;
+	bool lit = on;
+	struct rect r;
+	char say[128];
+
+	ui_heading(u, "Wi-Fi");
+	if (net.wifi == WIFI_NONE)
+		note(u, output.real ? "No Wi-Fi card was found that bryairBSD "
+		    "can use." : "While the desktop is a window, networks are "
+		    "set outside of it.");
+	else if (net.wifi == WIFI_DRIVER) {
+		note(u, "There's a Wi-Fi card, but it needs firmware from its "
+		    "maker, which can't come with bryairBSD. With a cable or "
+		    "a phone that shares its connection by USB, it can be "
+		    "installed now.");
+		if (net.got != 0)
+			note(u, net.got == 1 ? "It's installed. The card "
+			    "works after a restart." : "It couldn't be "
+			    "installed. Is there a connection to the internet?");
+		if (net.getting)
+			note(u, "Installing it. That can take some minutes.");
+		else if (ui_button(u, (struct rect){ u->x, u->y, 190, 30 },
+		    "Get It", BUTTON_PLAIN))
+			net_do(NET_FIRMWARE);
+		u->y += net.getting ? 0 : 40;
+	} else if (ui_switch(u, "Wi-Fi", &on))
+		net_do(on ? NET_ON : NET_OFF);
+	if (lit) {
+		snprintf(say, sizeof(say), "%s%s%s", net_words(),
+		    net.address[0] != '\0' ? ", with the address " : "",
+		    net.address);
+		note(u, say);
+		top = u->y;
+		for (i = 0; i < net.nspots; i++) {
+			const struct net_spot *p = &net.spots[i];
+			bool here = net.wifi >= WIFI_JOINING &&
+			    strcmp(net.name, p->name) == 0;
+			char name[SPOT_NAME];
+			uint32_t ink = here ? 0xffffffff : theme.ink;
+
+			memcpy(name, p->name, sizeof(name));
+			if (choice_row(u, name, here, &r) & UI_CLICK) {
+				net_choose(name);
+				break;
+			}
+			shown++;
+			if (u->s == NULL)
+				continue;
+			sign_wifi(u->s, r.x + r.w - 32, r.y + 5, 20, p->bars,
+			    ink);
+			if (p->locked)
+				sign_lock(u->s, r.x + r.w - 52, r.y + 7, 15,
+				    ink);
+			if (p->known && !here)
+				text(u->s, r.x + r.w - 64 - text_width("Known",
+				    13, 0), r.y + 20, "Known", 13, 0,
+				    theme.soft);
+		}
+		if (shown > 0 && u->s != NULL)
+			well_draw(u->s, (struct rect){ u->x, top, u->width,
+			    u->y - top });
+		else if (shown == 0)
+			note(u, "Looking for networks\xe2\x80\xa6");
+		u->y += 10;
+		if (ui_button(u, (struct rect){ u->x, u->y, half, 30 },
+		    "Other Network\xe2\x80\xa6", BUTTON_PLAIN))
+			wifi_other_open();
+		if (net.wifi >= WIFI_JOINING && ui_button(u, (struct rect){
+		    u->x + half + 10, u->y, half, 30 }, "Forget This Network",
+		    BUTTON_PLAIN))
+			net_forget(net.name);
+		u->y += 40;
+	}
+	ui_heading(u, "Cable");
+	if (net.nwires == 0)
+		note(u, "There is nowhere to plug one in.");
+	for (i = 0; i < net.nwires; i++) {
+		const struct net_wire *w = &net.wires[i];
+
+		if (u->s != NULL) {
+			sign_cable(u->s, u->x, u->y + 5, 20, w->plugged ?
+			    theme.ink : theme.soft);
+			steel_text(u->s, u->x + 30, u->y + 20, w->name, 14,
+			    TEXT_BOLD, theme.ink);
+			snprintf(say, sizeof(say), "%s", !w->plugged ?
+			    "Not plugged in" : w->address[0] == '\0' ?
+			    "Plugged in, but without an address yet" :
+			    w->address);
+			steel_text(u->s, u->x + 120, u->y + 20, say, 14, 0,
+			    w->plugged ? theme.ink : theme.soft);
+		}
+		u->y += 30;
+	}
+}
+
 static bool
 page_input(struct ui *u, struct config *c)
 {
@@ -414,6 +601,12 @@ page_do(struct window *w, struct surface *s, const struct mouse *m)
 		break;
 	case PAGE_BAR:
 		changed = page_bar(u);
+		break;
+	case PAGE_SOUND:
+		page_sound(u);
+		break;
+	case PAGE_NETWORK:
+		page_network(u);
 		break;
 	case PAGE_INPUT:
 		changed = page_input(u, c);
@@ -575,6 +768,26 @@ static const struct app config_app = {
 	.icon = ICON_SETTINGS, .paint = config_paint, .key = config_key,
 	.mouse = config_mouse, .tick = config_tick, .closed = config_closed,
 };
+
+bool
+settings_shows(int page)
+{
+	struct window *w = window_find(config_id);
+
+	return w != NULL && !w->dying && !w->minimized &&
+	    ((struct config *)w->data)->page == page;
+}
+
+void
+settings_dirty(int page)
+{
+	struct window *w = window_find(config_id);
+
+	if (settings_shows(page)) {
+		window_dirty(w);
+		config_fit(w);
+	}
+}
 
 /* There's only ever one of them. */
 void

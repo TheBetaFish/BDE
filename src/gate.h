@@ -26,5 +26,9 @@ int gate_step(void);
 /* Small windows about accounts */
 void password_open(void);
 void person_open(void);
+/* Ask for the password of a Wi-Fi network. again: the last one was wrong. */
+void wifi_open(const char *name, bool again);
+/* Join one that doesn't show itself */
+void wifi_other_open(void);
 
 #endif

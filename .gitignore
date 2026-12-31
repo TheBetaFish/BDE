@@ -5,6 +5,7 @@ apps/bde-clock
 apps/bde-snake
 apps/bde-tasks
 apps/hello
+tests/key
 tests/probe
 tests/way
 /fonts/

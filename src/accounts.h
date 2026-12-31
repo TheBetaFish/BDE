@@ -23,6 +23,8 @@ const char *account_add(const struct account *a, const char *password,
     bool manages);
 const char *account_password(const char *name, const char *password);
 
+/* Let them use the sound card. */
+void account_hears(const char *name);
 /* Can this be a name for programs? */
 bool account_name_fits(const char *name);
 /* Overwrite something secret. */

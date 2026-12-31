@@ -12,11 +12,13 @@ SRCS	= src/main.c src/desk.c src/shell.c src/ui.c src/look.c src/wall.c \
 	  src/terminal.c src/files.c src/editor.c src/paint.c src/small.c \
 	  src/config.c src/calculator.c src/monitor.c src/mines.c \
 	  src/link.c src/clients.c src/serve.c src/surfaces.c src/keymap.c \
+	  src/net.c src/key.c src/sound.c src/status.c \
 	  src/accounts.c src/session.c src/gate.c src/install.c \
 	  src/programs.c src/gpu.c src/console.c src/wayland.c src/script.c
 HDRS	= src/desk.h src/gfx.h src/letters.h src/keys.h src/look.h src/settings.h \
 	  src/shell.h src/wall.h src/space.h src/color.h src/link.h \
 	  src/clients.h src/serve.h src/serve-in.h src/keymap.h \
+	  src/net.h src/sound.h src/status.h \
 	  src/accounts.h src/session.h src/gate.h src/install.h \
 	  src/programs.h src/gpu.h src/vk.h src/shaders.h lib/bde-wire.h
 
@@ -82,13 +84,17 @@ tests/probe: tests/probe.c $(LIBS)
 tests/way: tests/way.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/way.c
 
-check: all tests/probe tests/way apps/hello
+tests/key: tests/key.c src/key.c
+	$(CC) $(FLAGS) $(LDFLAGS) -o $@ tests/key.c src/key.c
+
+check: all tests/probe tests/way tests/key apps/hello
 	sh tests/run.sh
 	sh tests/apps.sh
 	sh tests/way.sh
 	sh tests/fonts.sh
 	sh tests/login.sh
 	sh tests/install.sh
+	sh tests/net.sh
 
 install: all
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib \

@@ -45,7 +45,7 @@ enum icon { ICON_NONE, ICON_TERMINAL, ICON_FOLDER, ICON_FILE, ICON_PICTURE,
 	ICON_EDITOR, ICON_CALCULATOR, ICON_MONITOR, ICON_PAINT, ICON_MINES,
 	ICON_BRUSH, ICON_CUT, ICON_COPY, ICON_PASTE, ICON_TRASH, ICON_CAMERA,
 	ICON_HOME, ICON_DOCUMENTS, ICON_DOWNLOADS, ICON_PICTURES,
-	ICON_COMPUTER, ICON_APP, ICON_COUNT };
+	ICON_COMPUTER, ICON_SOUND, ICON_NETWORK, ICON_APP, ICON_COUNT };
 
 struct window;
 
@@ -170,6 +170,8 @@ struct item {
 	const char *hint;		/* its keys, or NULL */
 	int cmd;
 	bool off, checked;
+	int bars;			/* a Wi-Fi network: 1 to 4 */
+	bool locked;
 };
 /* Calls chosen with what was chosen, and with the id that's given here. */
 void popup_open(const struct item *items, int n,
@@ -217,11 +219,13 @@ void editor_open(const char *path);
 void paint_open(const char *path);
 void about_open(void);
 void settings_open(int page);
+bool settings_shows(int page);
+void settings_dirty(int page);	/* something on this page is different */
 void calculator_open(void);
 void monitor_open(void);
 void mines_open(void);
-enum { PAGE_BACKGROUND, PAGE_LOOK, PAGE_WINDOWS, PAGE_BAR, PAGE_INPUT,
-	PAGE_TERMINAL, PAGE_ACCOUNTS };
+enum { PAGE_BACKGROUND, PAGE_LOOK, PAGE_WINDOWS, PAGE_BAR, PAGE_SOUND,
+	PAGE_NETWORK, PAGE_INPUT, PAGE_TERMINAL, PAGE_ACCOUNTS };
 
 /* Dialogs. The id is passed on, so that nothing refers to a closed window. */
 void ask_open(const char *question, const char *button, void (*yes)(void));
