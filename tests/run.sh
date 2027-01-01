@@ -25,9 +25,11 @@ key enter
 # Copy a line by clicking it three times, and paste it
 type clear; echo copy_this_word
 key enter
-wait 300
+wait 900
 double 40 42
+wait 200
 key ctrl+shift+c
+wait 200
 type echo 
 hold ctrl
 hold shift

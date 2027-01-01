@@ -14,10 +14,11 @@
 #include "disks.h"
 #include "kms.h"
 #include "session.h"
+#include "update.h"
 
 enum what { ASK_WHO, ASK_DEVICE, ASK_POWER, ASK_RESTART, ASK_CHECK,
 	ASK_PASSWORD, ASK_ADD, ASK_NET, ASK_SCREEN, ASK_DRIVER,
-	ASK_SCREEN_OURS, ASK_PLACE, ASK_DISK };
+	ASK_SCREEN_OURS, ASK_PLACE, ASK_DISK, ASK_UPDATE };
 
 struct ask {
 	enum what what;
@@ -302,6 +303,16 @@ session_disk(const char *part, bool eject)
 	return link_fd >= 0 && ask(&a, &back, NULL);
 }
 
+bool
+session_update(const char *word)
+{
+	struct ask a = { .what = ASK_UPDATE };
+	struct answer back;
+
+	snprintf(a.part, sizeof(a.part), "%s", word);
+	return link_fd >= 0 && ask(&a, &back, NULL);
+}
+
 static const char *
 account_ask(struct ask *a)
 {
@@ -519,6 +530,11 @@ serve_one(int fd, const struct account *user, struct ask *a)
 		if (!disks_serve(user->name, a->part, a->number != 0))
 			wrong = "That isn't possible right now.";
 		break;
+	case ASK_UPDATE:
+		a->part[sizeof(a->part) - 1] = '\0';
+		if (!account_manages(user->name) || !update_serve(a->part))
+			wrong = "That isn't possible right now.";
+		break;
 	default:
 		wrong = "That isn't known here.";
 	}
@@ -694,6 +710,7 @@ session_run(const char *program, const char *name)
 				break;
 			if (began != 0 && time(NULL) - began >= 20) {
 				driver_worked();
+				update_worked();
 				began = 0;
 			}
 		}

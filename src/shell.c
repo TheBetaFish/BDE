@@ -16,6 +16,7 @@
 #include "net.h"
 #include "programs.h"
 #include "screens.h"
+#include "update.h"
 #include "session.h"
 #include "shell.h"
 #include "sound.h"
@@ -53,6 +54,7 @@ static void set_sound(void) { settings_open(PAGE_SOUND); }
 static void set_network(void) { settings_open(PAGE_NETWORK); }
 static void set_input(void) { settings_open(PAGE_INPUT); }
 static void set_screens(void) { settings_open(PAGE_SCREENS); }
+static void set_updates(void) { settings_open(PAGE_UPDATES); }
 static void set_time(void) { settings_open(PAGE_TIME); }
 static void set_terminal(void) { settings_open(PAGE_TERMINAL); }
 
@@ -94,6 +96,8 @@ static const struct program others[] = {
 	    "volume speakers headphones microphone audio" },
 	{ "Network Settings", ICON_NETWORK, set_network,
 	    "wi-fi wifi wireless internet cable" },
+	{ "System Updates", ICON_UPDATE, set_updates,
+	    "upgrade version newest system" },
 	{ "Screen Settings", ICON_SCREENS, set_screens,
 	    "monitor display resolution pixels" },
 	{ "Date and Time Settings", ICON_CLOCK, set_time,
@@ -218,7 +222,7 @@ panel(struct surface *s)
 
 /* ---- The bar ---- */
 
-enum part { PART_NONE, PART_START, PART_PIN, PART_TASK, PART_KEYS, PART_NET,
+enum part { PART_NONE, PART_START, PART_PIN, PART_TASK, PART_UPDATE, PART_KEYS, PART_NET,
 	PART_SOUND, PART_CLOCK, PART_REST };
 
 static struct slot {
@@ -322,7 +326,8 @@ bar_layout(void)
 	int room, each, most = settings.bar_names ? 176 : icon;
 	int wide = bar_rect().w, sign = h >= 50 ? 38 : 32, signs = 0;
 
-	signs = ((keys_layout(1) != NULL ? 1 : 0) + (net_here() ? 1 : 0) + (sound.here ? 1 : 0)) * sign;
+	signs = ((update.state == UPDATE_READY) + (keys_layout(1) != NULL) +
+	    net_here() + sound.here) * sign;
 	clock += signs > 0 ? signs + 4 : 0;
 
 	slots[n++] = (struct slot){ PART_START, 0, { 0, 0, x, h } };
@@ -347,6 +352,11 @@ bar_layout(void)
 		slots[n++] = (struct slot){ PART_TASK, i, { x + 2, 4, each - 4,
 		    h - 8 } };
 	x = wide - clock;
+	if (update.state == UPDATE_READY) {
+		slots[n++] = (struct slot){ PART_UPDATE, 0, { x, 0, sign,
+		    h } };
+		x += sign;
+	}
 	if (keys_layout(1) != NULL) {
 		slots[n++] = (struct slot){ PART_KEYS, 0, { x, 0, sign, h } };
 		x += sign;
@@ -482,6 +492,15 @@ bar_paint(void)
 				    0x40ffffff);
 			program_draw(s, pinned[p->index], r.x + (r.w - icon) /
 			    2, r.y + (r.h - icon) / 2, icon);
+		} else if (p->part == PART_UPDATE) {
+			int size = h >= 50 ? 24 : h >= 40 ? 20 : 17;
+
+			if (hot)
+				round_fill(s, (struct rect){ r.x + 1, 4, r.w -
+				    2, h - 8 }, round, round, 0x60ffffff,
+				    0x38ffffff);
+			icon_draw(s, ICON_UPDATE, r.x + (r.w - size) / 2, (h -
+			    size) / 2, size);
 		} else if (p->part == PART_KEYS) {
 			const char *sign = keys_layout(keys_which())->sign;
 			int x = r.x + (r.w - text_width(sign, size, TEXT_BOLD))
@@ -1735,6 +1754,9 @@ tip_show(void)
 	else if (over.part == PART_TASK && over.index < nwindows)
 		snprintf(tip_text, sizeof(tip_text), "%s",
 		    tasks[over.index]->title);
+	else if (over.part == PART_UPDATE)
+		snprintf(tip_text, sizeof(tip_text), "An update is ready for "
+		    "the next start");
 	else if (over.part == PART_KEYS)
 		snprintf(tip_text, sizeof(tip_text), "%s",
 		    keys_layout(keys_which())->name);
@@ -1848,9 +1870,19 @@ shell_timeout(int64_t now)
 		wait = 1001 - (int)(ts.tv_nsec / 1000000);
 	}
 	net_watch(net_menu_open() || settings_shows(PAGE_NETWORK));
+	if (!gate_shut() && update_step(now)) {
+		static enum update was;
+
+		if (update.state == UPDATE_READY && was != UPDATE_READY)
+			toast("An update is ready for the next start");
+		if ((update.state == UPDATE_READY) != (was == UPDATE_READY))
+			bar_changed();
+		was = update.state;
+		settings_dirty(PAGE_UPDATES);
+	}
 	if (!gate_shut() && disks_step(now))
 		files_disks();
-	if (disks_wait() && wait > 200)
+	if ((disks_wait() || update_wait()) && wait > 200)
 		wait = 200;
 	if (output.look != NULL && output.look())
 		settings_dirty(PAGE_SCREENS);
@@ -1944,6 +1976,7 @@ static void
 set_over(struct slot now)
 {
 	bool names = now.part == PART_PIN || now.part == PART_KEYS ||
+	    now.part == PART_UPDATE ||
 	    now.part == PART_NET ||
 	    now.part == PART_SOUND || (now.part == PART_TASK &&
 	    (!settings.bar_names || now.r.w < 60));
@@ -2057,6 +2090,9 @@ shell_press(int button)
 	case PART_CLOCK:
 		if (button == 3)
 			clock_menu();
+		break;
+	case PART_UPDATE:
+		settings_open(PAGE_UPDATES);
 		break;
 	case PART_KEYS:
 		if (button == 3)

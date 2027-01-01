@@ -12,6 +12,7 @@
 #include "pick.h"
 #include "place.h"
 #include "screens.h"
+#include "update.h"
 #include "programs.h"
 #include "session.h"
 #include "shell.h"
@@ -20,7 +21,7 @@
 #include "wall.h"
 
 enum { SIDE = 172, WIDE = SIDE + 536, LEAST = 418, THUMB_W = 158,
-	THUMB_H = 99, PAGES = 11 };
+	THUMB_H = 99, PAGES = 12 };
 
 static const struct {
 	const char *name;
@@ -32,6 +33,7 @@ static const struct {
 	{ "Mouse and Keys", ICON_SETTINGS }, { "Screens", ICON_SCREENS },
 	{ "Date and Time", ICON_CLOCK },
  { "Terminal", ICON_TERMINAL },
+	{ "Updates", ICON_UPDATE },
 	{ "Accounts", ICON_HOME },
 };
 
@@ -617,6 +619,149 @@ page_keyboards(struct ui *u)
 	return changed;
 }
 
+/* ---- Updates ---- */
+
+static void
+update_ask(const char *word)
+{
+	if (!update_do(word))
+		toast("That isn't possible right now");
+}
+
+static void
+update_back(void)
+{
+	update_ask("undo");
+}
+
+static void
+update_restart(void)
+{
+	session_power(true);
+}
+
+static void
+restart_now(void)
+{
+	desk_leave(update_restart);
+}
+
+static const char *
+date_say(int64_t when)
+{
+	static char say[60];
+	char month[32];
+	time_t t = (time_t)when;
+	struct tm *tm = localtime(&t);
+
+	if (tm == NULL || strftime(month, sizeof(month), "%B", tm) == 0)
+		return "?";
+	snprintf(say, sizeof(say), "%s %d, %d", month, tm->tm_mday,
+	    tm->tm_year + 1900);
+	return say;
+}
+
+static void
+page_updates(struct ui *u)
+{
+	const struct update_state *s = &update;
+	struct rect at, bar;
+	bool may = place_known() && place.manages, busy;
+	int automatic = s->automatic;
+	char say[240];
+
+	ui_heading(u, "This Version");
+	if (s->state == UPDATE_NONE) {
+		note(u, "Here, the system around the desktop has updates of its "
+		    "own.");
+		return;
+	}
+	if (s->here > 0) {
+		snprintf(say, sizeof(say), "bryairBSD from %s",
+		    date_say(s->here));
+		if (u->s != NULL)
+			text_fit(u->s, u->x, u->y + 14, u->width, say, 14,
+			    TEXT_BOLD, theme.ink);
+		u->y += 26;
+	}
+	busy = s->state == UPDATE_LOOKING || s->state == UPDATE_GETTING;
+	say[0] = '\0';
+	switch (s->state) {
+	case UPDATE_LOOKING:
+		note(u, "Looking for a newer one...");
+		break;
+	case UPDATE_NEWEST:
+		note(u, "It's the newest one.");
+		break;
+	case UPDATE_FOUND:
+		snprintf(say, sizeof(say), "There's a newer one, from %s. About "
+		    "%.0f MB of it is different.", date_say(s->there),
+		    (double)s->size / 1e6 + 0.5);
+		note(u, say);
+		break;
+	case UPDATE_GETTING:
+		snprintf(say, sizeof(say), "Getting the one from %s. Just go on "
+		    "with what you do.", date_say(s->there));
+		note(u, say);
+		bar = (struct rect){ u->x, u->y + 2, u->width, 14 };
+		if (u->s != NULL) {
+			fill(u->s, bar, theme.line);
+			fill(u->s, (struct rect){ bar.x + 1, bar.y + 1,
+			    bar.w - 2, bar.h - 2 }, theme.field);
+			bar.w = s->size > 0 && s->done <= s->size ? (int)(
+			    (int64_t)(bar.w - 2) * s->done / s->size) : 0;
+			fill(u->s, (struct rect){ bar.x + 1, bar.y + 1, bar.w,
+			    bar.h - 2 }, theme.accent);
+		}
+		u->y += 28;
+		break;
+	case UPDATE_READY:
+		note(u, "An update is ready. The next start puts it in its "
+		    "place, which takes some seconds.");
+		break;
+	case UPDATE_BACK:
+		note(u, "The next start goes back to the version before.");
+		break;
+	case UPDATE_FAILED:
+		note(u, s->why);
+		break;
+	default:
+		break;
+	}
+	if (s->undone)
+		note(u, "The last update didn't work out here, so this version "
+		    "is back.");
+	if (!may) {
+		note(u, "Only those who manage this computer can change this.");
+		return;
+	}
+	at = (struct rect){ u->x, u->y, 170, 30 };
+	if (s->state == UPDATE_READY || s->state == UPDATE_BACK) {
+		if (ui_button(u, at, "Restart Now", BUTTON_MAIN))
+			restart_now();
+		u->y += 42;
+	} else if (!busy) {
+		if (ui_button(u, at, s->state == UPDATE_FOUND ? "Get It" :
+		    "Look for Updates", s->state == UPDATE_FOUND ?
+		    BUTTON_MAIN : BUTTON_PLAIN))
+			update_ask(s->state == UPDATE_FOUND ? "get" : "check");
+		u->y += 42;
+	}
+	ui_heading(u, "How");
+	if (ui_switch(u, "Get updates without being asked", &automatic))
+		update_ask(automatic != 0 ? "yes" : "no");
+	note(u, "They get ready while you work, and only a restart puts them "
+	    "in place. Your own files and settings stay as they are.");
+	if (s->before && !busy && s->state != UPDATE_BACK && s->state !=
+	    UPDATE_READY) {
+		if (ui_button(u, (struct rect){ u->x, u->y, 250, 30 },
+		    "Go Back to the Version Before", BUTTON_PLAIN))
+			ask_open("Go back to the version before this one?",
+			    "Go Back", update_back);
+		u->y += 42;
+	}
+}
+
 /* ---- Screens ---- */
 
 static int screen_at;			/* the one that's chosen */
@@ -985,6 +1130,9 @@ page_do(struct window *w, struct surface *s, const struct mouse *m)
 		break;
 	case PAGE_TERMINAL:
 		changed = page_terminal(u);
+		break;
+	case PAGE_UPDATES:
+		page_updates(u);
 		break;
 	case PAGE_ACCOUNTS:
 		page_accounts(u);

@@ -235,7 +235,8 @@ void calculator_open(void);
 void monitor_open(void);
 void mines_open(void);
 enum { PAGE_BACKGROUND, PAGE_LOOK, PAGE_WINDOWS, PAGE_BAR, PAGE_SOUND,
-	PAGE_NETWORK, PAGE_INPUT, PAGE_SCREENS, PAGE_TIME, PAGE_TERMINAL, PAGE_ACCOUNTS };
+	PAGE_NETWORK, PAGE_INPUT, PAGE_SCREENS, PAGE_TIME, PAGE_TERMINAL, PAGE_UPDATES,
+	PAGE_ACCOUNTS };
 
 /* Dialogs. The id is passed on, so that nothing refers to a closed window. */
 void ask_open(const char *question, const char *button, void (*yes)(void));

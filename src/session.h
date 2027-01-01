@@ -24,6 +24,7 @@ int session_screen(void);		/* for kms_start, or -1 */
 /* Only root may give the card's screen to the text console, or take it back. */
 void session_screen_ours(bool ours);
 void session_power(bool restart);
+bool session_update(const char *word);
 /* What root does about networks. False if there is nobody to ask. */
 bool session_net(struct net_ask *a, struct net_state *s);
 /* The same about the graphics card's driver, which those who manage the

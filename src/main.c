@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "disks.h"
+#include "update.h"
 #include "driver.h"
 #include "install.h"
 #include "look.h"
@@ -168,6 +169,8 @@ main(int argc, char *argv[])
 		    getenv("BDE_DRIVER") : "/nonexistent");
 		place_pretend(getenv("BDE_PLACE") != NULL ?
 		    getenv("BDE_PLACE") : "/nonexistent");
+		update_pretend(getenv("BDE_UPDATE") != NULL ?
+		    getenv("BDE_UPDATE") : "/nonexistent");
 		disks_pretend(getenv("BDE_DISKS") != NULL ?
 		    getenv("BDE_DISKS") : "/nonexistent");
 		sound_pretend(getenv("BDE_SOUND") != NULL ?
