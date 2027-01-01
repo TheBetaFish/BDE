@@ -1310,8 +1310,10 @@ compose(struct rect r)
 	bool behind = gate_shut();	/* nothing of the windows is seen */
 	int i;
 
-	compose_windows(r, behind ? -1 : nwindows - 1);
+	compose_windows(r, behind || quitting ? -1 : nwindows - 1);
 	screen->clip = r;
+	if (quitting)
+		goto done;
 	if (behind) {
 		gate_draw(screen);
 		goto pointer;
@@ -1343,6 +1345,7 @@ pointer:
 		blit(screen, pointers[pointer], (struct rect){ 0, 0,
 		    POINTER_SIZE, POINTER_SIZE }, pointer_rect().x,
 		    pointer_rect().y);
+done:
 	screen->clip = (struct rect){ 0, 0, screen->w, screen->h };
 }
 
@@ -2790,7 +2793,8 @@ desk_run(void)
 	clients_stop();
 	while (nwindows > 0)
 		window_reap(stack[nwindows - 1]);
-	/* What comes after this begins with what's on the screen now. */
+	/* What comes after this begins with what's on the screen now. That's only
+	 * the background, as the next one who sees it may be someone else. */
 	if (session_goes_on() && output.ready()) {
 		output_redraw();
 		render(now_ms());
