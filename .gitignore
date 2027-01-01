@@ -1,12 +1,13 @@
-bryair-desktop
-*.o
 *.a
+*.o
+/fonts/
 apps/bde-clock
 apps/bde-snake
 apps/bde-tasks
 apps/hello
+bryair-desktop
 tests/key
 tests/keys
+tests/password
 tests/probe
 tests/way
-/fonts/

@@ -63,7 +63,7 @@ pretended_one(const char *name)
 #include <time.h>
 #include <unistd.h>
 
-#pragma comment(lib, "crypt")
+#include "password.h"
 
 enum { FIRST = 1000, LAST = 60000 };
 
@@ -107,7 +107,6 @@ static bool
 real_check(const char *name, const char *password)
 {
 	struct passwd *pw = getpwnam(name);
-	const char *hash;
 
 	if (pw == NULL || (pw->pw_expire != 0 && pw->pw_expire <=
 	    time(NULL)))
@@ -115,8 +114,7 @@ real_check(const char *name, const char *password)
 	/* No password is needed if there is none. */
 	if (pw->pw_passwd[0] == '\0')
 		return password[0] == '\0';
-	hash = crypt(password, pw->pw_passwd);
-	return hash != NULL && strcmp(hash, pw->pw_passwd) == 0;
+	return password_fits(password, pw->pw_passwd);
 }
 
 static bool

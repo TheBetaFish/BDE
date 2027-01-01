@@ -295,6 +295,7 @@ costs something: about 6% of one core on a screen of 1280x800, 16% on 1920x1080 
 | `src/gate.c` | the login screen and the locked screen |
 | `src/install.c` | the installer, on bryairBSD's USB stick |
 | `src/session.c`, `src/accounts.c` | the part that's root, and the accounts |
+| `src/password.c`, `src/hash.c` | whether a password is right. They're the same as in bryairBSD |
 | `src/net.c`, `src/key.c`, `src/sound.c`, `src/status.c` | Wi-Fi, sound, and their signs in the bar |
 | `src/console.c` | screen, mouse and keyboard on bryairBSD |
 | `src/kms.c` | the screen with the graphics card's driver |
