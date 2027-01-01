@@ -700,6 +700,10 @@ page_updates(struct ui *u)
 		note(u, say);
 		break;
 	case UPDATE_GETTING:
+		if (s->size == 0) {
+			note(u, "Comparing the newer one with what's here...");
+			break;
+		}
 		snprintf(say, sizeof(say), "Getting the one from %s. Just go on "
 		    "with what you do.", date_say(s->there));
 		note(u, say);
@@ -729,8 +733,8 @@ page_updates(struct ui *u)
 		break;
 	}
 	if (s->undone)
-		note(u, "The last update didn't work out here, so this version "
-		    "is back.");
+		note(u, "The last update was undone, and this version is "
+		    "back.");
 	if (!may) {
 		note(u, "Only those who manage this computer can change this.");
 		return;
