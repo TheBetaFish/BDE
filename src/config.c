@@ -316,6 +316,8 @@ page_windows(struct ui *u)
 	ui_heading(u, "Windows");
 	changed = ui_choice(u, "Buttons in the title", sides, 2,
 	    &settings.buttons_left);
+	changed |= ui_switch(u, "Open USB sticks when they're plugged in",
+	    &settings.disks_open);
 	ui_heading(u, "Good to Know");
 	for (i = 0; i < sizeof(how) / sizeof(*how); i++) {
 		if (u->s != NULL) {

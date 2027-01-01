@@ -13,14 +13,14 @@ SRCS	= src/main.c src/desk.c src/shell.c src/ui.c src/look.c src/wall.c \
 	  src/config.c src/calculator.c src/monitor.c src/mines.c \
 	  src/link.c src/clients.c src/serve.c src/surfaces.c src/keymap.c \
 	  src/net.c src/key.c src/sound.c src/status.c \
-	  src/accounts.c src/place.c src/pick.c src/session.c src/gate.c src/install.c \
+	  src/accounts.c src/place.c src/disks.c src/pick.c src/session.c src/gate.c src/install.c \
 	  src/programs.c src/gpu.c src/kms.c src/driver.c \
 	  src/console.c src/wayland.c src/script.c
 HDRS	= src/desk.h src/gfx.h src/letters.h src/keys.h src/accents.h src/look.h src/settings.h \
 	  src/shell.h src/wall.h src/space.h src/color.h src/link.h \
 	  src/clients.h src/serve.h src/serve-in.h src/keymap.h \
 	  src/net.h src/sound.h src/status.h \
-	  src/accounts.h src/place.h src/pick.h src/session.h src/gate.h src/install.h \
+	  src/accounts.h src/place.h src/disks.h src/pick.h src/session.h src/gate.h src/install.h \
 	  src/programs.h src/gpu.h src/kms.h src/driver.h src/vk.h src/shaders.h lib/bde-wire.h
 
 # What apps need: the protocol, drawing and letters
@@ -94,7 +94,7 @@ tests/key: tests/key.c src/key.c
 
 # They don't need each other: "make -j8 check" is a lot faster.
 CHECKS = check-run check-apps check-way check-fonts check-login check-install \
-	check-net check-driver check-place
+	check-net check-driver check-place check-disks
 
 check: $(CHECKS) tests/keys
 	tests/keys

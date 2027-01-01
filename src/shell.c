@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "disks.h"
 #include "gate.h"
 #include "install.h"
 #include "keys.h"
@@ -1814,6 +1815,10 @@ shell_timeout(int64_t now)
 		wait = 1001 - (int)(ts.tv_nsec / 1000000);
 	}
 	net_watch(net_menu_open() || settings_shows(PAGE_NETWORK));
+	if (!gate_shut() && disks_step(now))
+		files_disks();
+	if (disks_wait() && wait > 200)
+		wait = 200;
 	if (driver_step(now))
 		settings_dirty(PAGE_LOOK);
 	if (net_step(now)) {

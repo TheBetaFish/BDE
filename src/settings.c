@@ -50,6 +50,7 @@ static const struct option {
 	OPTION(mouse_speed, 5, 1, 9),
 	OPTION(scroll_speed, 5, 1, 9),
 	OPTION(natural, 0, 0, 1),
+	OPTION(disks_open, 1, 0, 1),
 	OPTION(left_handed, 0, 0, 1),
 	OPTION(repeat_delay, 400, 150, 1000),
 	OPTION(repeat_rate, 30, 5, 60),

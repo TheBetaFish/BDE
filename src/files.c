@@ -19,6 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "disks.h"
 #include "look.h"
 #include "programs.h"
 
@@ -1220,11 +1221,15 @@ static const struct {
 	{ "Pictures", "~/Pictures", ICON_PICTURES },
 	{ "Computer", "/", ICON_COMPUTER }, { "Trash", NULL, ICON_TRASH },
 };
-enum { PLACES = sizeof(places) / sizeof(*places) };
+enum { PLACES = sizeof(places) / sizeof(*places),
+	EJECT = 60 };		/* "over" on a disk's button */
 
 static bool
 place_path(int i, char *path)
 {
+	if (i >= PLACES)
+		return disks[i - PLACES].where[0] == '/' && snprintf(path,
+		    PATH_MAX, "%s", disks[i - PLACES].where) < PATH_MAX;
 	if (places[i].path == NULL)
 		return trash_folder(path, "/files");
 	if (places[i].path[0] == '~')
@@ -1331,7 +1336,29 @@ foot_button(struct window *w, int i)
 static struct rect
 place_rect(int i)
 {
-	return (struct rect){ 1, HEAD + 1 + i * PLACE, SIDE - 7, PLACE };
+	/* The disks have a line above them. */
+	return (struct rect){ 1, HEAD + 1 + i * PLACE + (i >= PLACES ? 9 : 0),
+	    SIDE - 7, PLACE };
+}
+
+static struct rect
+eject_rect(int i)
+{
+	struct rect r = place_rect(PLACES + i);
+
+	return (struct rect){ r.x + r.w - 24, r.y + 2, 22, 21 };
+}
+
+static void
+eject_draw(struct surface *s, struct rect r, bool hot, uint32_t color)
+{
+	struct point2 up[] = { { r.x + 6, r.y + 12 }, { r.x + 11, r.y + 6 },
+	    { r.x + 16, r.y + 12 } };
+
+	if (hot)
+		round_fill(s, r, 3, 3, 0x40808890, 0x40808890);
+	polygon(s, up, 3, color);
+	fill(s, (struct rect){ r.x + 6, r.y + 14, 10, 2 }, color);
 }
 
 static struct rect
@@ -1554,7 +1581,10 @@ files_paint(struct window *w, struct surface *s)
 		char path[PATH_MAX];
 
 		fill(s, list, theme.paper);
-		for (i = 0; i < PLACES; i++) {
+		if (ndisks > 0)
+			fill(s, (struct rect){ 9, place_rect(PLACES).y - 5,
+			    SIDE - 23, 1 }, theme.groove);
+		for (i = 0; i < PLACES + ndisks; i++) {
 			struct rect r = place_rect(i);
 			bool on = place_path(i, path) && strcmp(path,
 			    f->path) == 0;
@@ -1563,6 +1593,21 @@ files_paint(struct window *w, struct surface *s)
 				accent_fill(s, r, false);
 			else if (f->over == 10 + i)
 				fill(s, r, theme.hover);
+			if (i >= PLACES) {
+				struct disk *d = &disks[i - PLACES];
+				struct rect b = eject_rect(i - PLACES);
+				uint32_t ink = on ? 0xffffffff : d->where[0] ==
+				    '/' ? theme.ink : theme.soft;
+
+				icon_draw(s, ICON_STICK, r.x + 7, r.y + 2, 20);
+				text_fit(s, r.x + 34, r.y + 18, b.x - r.x - 36,
+				    disk_name(d), 14, 0, ink);
+				if (disk_can_eject(d))
+					eject_draw(s, b, f->over == EJECT + i -
+					    PLACES, d->leaving ? theme.groove :
+					    ink);
+				continue;
+			}
 			icon_draw(s, places[i].icon, r.x + 7, r.y + 2, 20);
 			text(s, r.x + 34, r.y + 18, places[i].name, 14, 0, on ?
 			    0xffffffff : theme.ink);
@@ -1766,12 +1811,17 @@ files_down(struct window *w, const struct mouse *m, int item, int over)
 		go(w, "~");
 	else if (over == 4 && m->button == 1)
 		files_do(w->id, F_GRID);
-	else if (over >= 10 && m->button == 1) {
-		if (place_path(over - 10, path)) {
-			if (places[over - 10].path == NULL)
+	else if (over >= EJECT && m->button == 1) {
+		if (over - EJECT < ndisks)
+			disk_eject(over - EJECT);
+	} else if (over >= 10 && m->button == 1) {
+		i = over - 10;
+		if (place_path(i, path)) {
+			if (i < PLACES && places[i].path == NULL)
 				make_path(path);
 			go(w, path);
-		}
+		} else if (i >= PLACES && i - PLACES < ndisks)
+			disk_open(i - PLACES);
 	} else if (m->y >= HEAD && m->y < view(w).y && m->x >= side(w)) {
 		/* The names of the columns sort by them. */
 		if (m->button == 1)
@@ -1831,9 +1881,13 @@ files_mouse(struct window *w, const struct mouse *m)
 		for (i = 1; i <= 4; i++)
 			if (rect_has(head_button(w, i), m->x, m->y))
 				over = i;
-		for (i = 0; i < PLACES && side(w) > 0; i++)
+		for (i = 0; i < PLACES + ndisks && side(w) > 0; i++)
 			if (rect_has(place_rect(i), m->x, m->y))
 				over = 10 + i;
+		for (i = 0; i < ndisks && side(w) > 0; i++)
+			if (disk_can_eject(&disks[i]) && rect_has(
+			    eject_rect(i), m->x, m->y))
+				over = EJECT + i;
 		for (i = 5; i <= (f->pick.save ? 7 : 6) && f->picking; i++)
 			if (rect_has(foot_button(w, i), m->x, m->y))
 				over = i;
@@ -1914,4 +1968,29 @@ files_pick(const char *path, const char *title, const struct pick *pick)
 		return 0;
 	go(w, path);
 	return w->id;
+}
+
+/* What's in there can't be looked at any more, so nothing stays in it. */
+void
+files_leave(const char *path)
+{
+	struct window *w = NULL;
+	size_t n = strlen(path);
+
+	while ((w = window_next(&files_app, w)) != NULL) {
+		struct files *f = w->data;
+
+		if (strncmp(f->path, path, n) == 0 && (f->path[n] == '/' ||
+		    f->path[n] == '\0'))
+			go(w, "~");
+	}
+}
+
+void
+files_disks(void)
+{
+	struct window *w = NULL;
+
+	while ((w = window_next(&files_app, w)) != NULL)
+		window_dirty(w);
 }

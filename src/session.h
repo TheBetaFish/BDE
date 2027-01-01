@@ -31,6 +31,8 @@ bool session_net(struct net_ask *a, struct net_state *s);
 bool session_driver(bool get, struct driver_state *s);
 /* The time zone and the login screen's keyboard */
 bool session_place(const struct place_ask *a, struct place_state *s);
+/* Opens a USB stick, or ejects it */
+bool session_disk(const char *part, bool eject);
 /* Is this the user's password? After a wrong one, the next answer is slow. */
 bool session_check(const char *password);
 /* What went wrong with these, or NULL */

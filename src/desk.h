@@ -202,6 +202,8 @@ const struct surface *program_icon_for(const char *kind);
 /* A terminal at a folder, or NULL for home; and a program, or NULL. */
 void terminal_open(const char *folder, char *const argv[]);
 void files_open(const char *path);
+void files_disks(void);			/* there are others now */
+void files_leave(const char *path);	/* it's going away */
 /* Let a file be picked, to open or to save. */
 struct pick {
 	bool save;
