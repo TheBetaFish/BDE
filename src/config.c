@@ -3,10 +3,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "gate.h"
+#include "keys.h"
 #include "look.h"
 #include "net.h"
+#include "pick.h"
+#include "place.h"
 #include "programs.h"
 #include "session.h"
 #include "shell.h"
@@ -15,16 +19,17 @@
 #include "wall.h"
 
 enum { SIDE = 172, WIDE = SIDE + 536, LEAST = 312, THUMB_W = 158,
-	THUMB_H = 99, PAGES = 9 };
+	THUMB_H = 99, PAGES = 10 };
 
 static const struct {
 	const char *name;
 	enum icon icon;
 } pages[PAGES] = {
 	{ "Background", ICON_PICTURE }, { "Look", ICON_BRUSH },
-	{ "Windows", ICON_COPY }, { "Bar and Clock", ICON_COMPUTER },
+	{ "Windows", ICON_COPY }, { "Bar", ICON_COMPUTER },
 	{ "Sound", ICON_SOUND }, { "Network", ICON_NETWORK },
-	{ "Mouse and Keys", ICON_SETTINGS }, { "Terminal", ICON_TERMINAL },
+	{ "Mouse and Keys", ICON_SETTINGS }, { "Date and Time", ICON_CLOCK },
+ { "Terminal", ICON_TERMINAL },
 	{ "Accounts", ICON_HOME },
 };
 
@@ -331,7 +336,6 @@ page_bar(struct ui *u)
 	static const char *const sizes[] = { "Small", "Normal", "Large" };
 	static const char *const looks[] = { "Steel", "Glass", "Plain" };
 	static const char *const sides[] = { "Left", "Middle" };
-	static const char *const hours[] = { "12 hours", "24 hours" };
 	const struct program *apps[32];
 	bool changed = false;
 	int i, n;
@@ -342,10 +346,6 @@ page_bar(struct ui *u)
 	changed |= ui_choice(u, "Look", looks, 3, &settings.bar_look);
 	changed |= ui_choice(u, "Windows", sides, 2, &settings.bar_center);
 	changed |= ui_switch(u, "Names of the windows", &settings.bar_names);
-	ui_heading(u, "Clock");
-	changed |= ui_choice(u, "Time", hours, 2, &settings.clock_24);
-	changed |= ui_switch(u, "Seconds", &settings.clock_seconds);
-	changed |= ui_switch(u, "Date", &settings.clock_date);
 	ui_heading(u, "Kept in the Bar");
 	for (i = 0; i < nprograms; i++) {
 		int on = settings.pins >> i & 1;
@@ -542,6 +542,135 @@ page_network(struct ui *u)
 	}
 }
 
+static void
+keyboard_chosen(int i)
+{
+	snprintf(settings.keyboard, sizeof(settings.keyboard), "%s",
+	    layouts[i].id);
+	if (strcmp(settings.keyboard2, settings.keyboard) == 0)
+		settings.keyboard2[0] = '\0';
+	desk_settings();
+}
+
+static void
+keyboard2_chosen(int i)
+{
+	snprintf(settings.keyboard2, sizeof(settings.keyboard2), "%s",
+	    layouts[i].id);
+	desk_settings();
+}
+
+/* What's set, and a button to change it */
+static bool
+setting_row(struct ui *u, const char *name, const char *is, const char *button)
+{
+	bool pressed;
+
+	if (u->s != NULL) {
+		steel_text(u->s, u->x, u->y + 20, name, 14, 0, theme.ink);
+		text_fit(u->s, u->x + 150, u->y + 20, u->width - 150 - 120, is,
+		    14, TEXT_BOLD, theme.ink);
+	}
+	pressed = ui_button(u, (struct rect){ u->x + u->width - 110, u->y + 1,
+	    110, 28 }, button, BUTTON_PLAIN);
+	u->y += 36;
+	return pressed;
+}
+
+/* The keyboards, and the one of the login screen */
+static bool
+page_keyboards(struct ui *u)
+{
+	const struct layout *one = keys_layout(0), *two = keys_layout(1);
+	bool changed = false;
+
+	if (setting_row(u, "Keyboard", one->name, "Change"))
+		pick_open("Keyboard", keyboard_row, nlayouts, (int)(one -
+		    layouts), "Search", keyboard_chosen);
+	if (setting_row(u, "Another one", two != NULL ? two->name : "None",
+	    settings.keyboard2[0] != '\0' ? "Remove" : two != NULL ?
+	    "Change" : "Add")) {
+		if (settings.keyboard2[0] != '\0') {
+			settings.keyboard2[0] = '\0';
+			changed = true;
+		} else
+			pick_open("Another Keyboard", keyboard_row, nlayouts,
+			    two != NULL ? (int)(two - layouts) : -1, "Search",
+			    keyboard2_chosen);
+	}
+	if (two != NULL)
+		note(u, "Super and Space together change between them, and so "
+		    "does a click on the sign in the bar.");
+	if (place.manages && strcmp(place.keyboard, one->id) != 0) {
+		note(u, "The login screen has another keyboard.");
+		if (ui_button(u, (struct rect){ u->x, u->y, 250, 30 },
+		    "Use This One There, Too", BUTTON_PLAIN) &&
+		    !place_set(PLACE_KEYBOARD, one->id))
+			toast("That can't be changed right now");
+		u->y += 40;
+	}
+	return changed;
+}
+
+static void
+zone_chosen(int i)
+{
+	if (!place_set(PLACE_ZONE, zone_at(i)->id))
+		toast("The time zone can't be changed right now");
+	bar_changed();
+	settings_dirty(PAGE_TIME);
+}
+
+static bool
+page_time(struct ui *u)
+{
+	static const char *const hours[] = { "12 hours", "24 hours" };
+	int i = zone_find(place.zone), local = place.local;
+	time_t now = time(NULL);
+	struct tm *tm = localtime(&now);
+	char say[200];
+	bool changed = false;
+
+	ui_heading(u, "Time Zone");
+	if (tm != NULL && strftime(say, sizeof(say), settings.clock_24 ?
+	    "It's %H:%M on %A, %B %d, %Y." : "It's %I:%M %p on %A, %B %d, %Y.",
+	    tm) > 0)
+		note(u, say);
+	if (!place_known())
+		note(u, "While the desktop is a window, the time is set "
+		    "outside of it.");
+	else {
+		snprintf(say, sizeof(say), "%s%s%s", i < 0 ? place.zone :
+		    zone_at(i)->name, i > 0 ? ", " : "", i > 0 ?
+		    zone_at(i)->more : "");
+		if (u->s != NULL)
+			text_fit(u->s, u->x, u->y + 20, u->width - 120, say,
+			    14, TEXT_BOLD, theme.ink);
+		if (place.manages && ui_button(u, (struct rect){ u->x +
+		    u->width - 110, u->y + 1, 110, 28 }, "Change",
+		    BUTTON_PLAIN))
+			pick_open("Time Zone", zone_row, zones_count(), i,
+			    "Search for a city or a country", zone_chosen);
+		u->y += 38;
+		if (!place.manages)
+			note(u, "Only those who manage this computer can "
+			    "change it.");
+		else {
+			if (ui_switch(u, "Windows is on this computer, too",
+			    &local) && !place_set(PLACE_CLOCK, local ?
+			    "local" : "utc"))
+				toast("That can't be changed right now");
+			note(u, "Windows sets the computer's own clock to the "
+			    "local time. This makes both agree on it.");
+		}
+	}
+	ui_heading(u, "Clock in the Bar");
+	changed |= ui_choice(u, "Time", hours, 2, &settings.clock_24);
+	changed |= ui_switch(u, "Seconds", &settings.clock_seconds);
+	changed |= ui_switch(u, "Date", &settings.clock_date);
+	return changed;
+}
+
 static bool
 page_input(struct ui *u, struct config *c)
 {
@@ -558,6 +687,7 @@ page_input(struct ui *u, struct config *c)
 	    &settings.natural);
 	changed |= ui_choice(u, "Hand", hands, 2, &settings.left_handed);
 	ui_heading(u, "Keyboard");
+	changed |= page_keyboards(u);
 	changed |= ui_slider(u, "A held key repeats after", 150, 1000, 50,
 	    " ms", &settings.repeat_delay);
 	changed |= ui_slider(u, "Repeats each second", 5, 60, 5, NULL,
@@ -647,6 +777,9 @@ page_do(struct window *w, struct surface *s, const struct mouse *m)
 		break;
 	case PAGE_INPUT:
 		changed = page_input(u, c);
+		break;
+	case PAGE_TIME:
+		changed = page_time(u);
 		break;
 	case PAGE_TERMINAL:
 		changed = page_terminal(u);

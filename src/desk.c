@@ -453,7 +453,8 @@ window_next(const struct app *app, struct window *after)
 void
 window_dirty(struct window *w)
 {
-	window_dirty_part(w, (struct rect){ 0, 0, w->w, w->h });
+	if (w != NULL)		/* what's on the login screen isn't in one */
+		window_dirty_part(w, (struct rect){ 0, 0, w->w, w->h });
 }
 
 void
@@ -2080,8 +2081,10 @@ input_button(int code, bool down)
 void
 input_wheel(float steps)
 {
-	if (gate_shut())
+	if (gate_shut()) {
+		gate_wheel(settings.natural ? -steps : steps);
 		return;
+	}
 	look_under();
 	steps *= powf(1.32f, settings.scroll_speed - 5);
 	if (settings.natural)
@@ -2216,10 +2219,25 @@ input_mods(bool *locked)
 	return mods;
 }
 
+/* The other keyboard layout */
+void
+keys_switch(void)
+{
+	keys_next();
+	mods_changed();
+	bar_changed();
+	if (gate_shut())
+		gate_resized();
+	else
+		toast("%s", keys_layout(keys_which())->name);
+}
+
 static void
 type_key(int code, bool again)
 {
 	struct key k = key_from_code(code, mods, caps);
+	uint32_t made[2];
+	int n, i;
 
 	/* These are the desktop's, whatever is in front. */
 	if (code >= 113 && code <= 115) {
@@ -2227,9 +2245,18 @@ type_key(int code, bool again)
 			volume_key(code == 113 ? 0 : code == 114 ? -1 : 1);
 		return;
 	}
+	if ((mods & MOD_SUPER) && k.plain == ' ' && keys_layout(1) != NULL) {
+		if (!again)
+			keys_switch();
+		return;
+	}
 	if (gate_shut()) {
-		if (k.ch != 0 && k.ch != K_SUPER)
-			gate_key(&k);
+		n = k.ch != 0 ? key_compose(k.ch, made) : 0;
+		for (i = 0; i < n; i++) {
+			k.ch = made[i];
+			if (k.ch != K_SUPER && gate_shut())
+				gate_key(&k);
+		}
 		return;
 	}
 	if (k.ch == K_SUPER || (k.ch == 0 && wants_codes() == NULL) ||
@@ -2241,13 +2268,17 @@ type_key(int code, bool again)
 		return;
 	}
 	k.again = again;
-	if (focused == NULL || focused->dying || focused->app->key == NULL)
+	n = key_compose(k.ch, made);
+	if (n == 0 || focused == NULL || focused->dying || focused->app->key == NULL)
 		return;
 	if (focused->app->released != NULL) {
 		released_id = focused->id;
 		typed[code] = true;
 	}
-	focused->app->key(focused, &k);
+	for (i = 0; i < n && focused != NULL && !focused->dying; i++) {
+		k.ch = made[i];
+		focused->app->key(focused, &k);
+	}
 }
 
 void
@@ -2473,6 +2504,11 @@ desk_settings(void)
 	if (a->bar_top != b->bar_top || a->bar_size != b->bar_size) {
 		shell_resized();
 		windows_fit();
+	}
+	if (strcmp(a->keyboard, b->keyboard) != 0 || strcmp(a->keyboard2,
+	    b->keyboard2) != 0) {
+		keys_layouts(b->keyboard, b->keyboard2);
+		serve_keymap();
 	}
 	if (a->term_size != b->term_size)
 		for (i = 0; i < nwindows; i++)

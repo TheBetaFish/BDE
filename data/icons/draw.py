@@ -634,6 +634,66 @@ def network():
 
 
 @icon
+def stick():
+    """A USB stick, lying across the corner"""
+    plug = (rect(47, 6, 34, 34, 2.5, metal(), "#55606c", 1.6) +
+            rect(53, 15, 8, 9, 1, "#2a333d", "#8793a0", 1) +
+            rect(67, 15, 8, 9, 1, "#2a333d", "#8793a0", 1))
+    body = rect(38, 38, 52, 84, 10, grad((0, "#7cc0f8"), (.35, "#2f86e0"),
+                                         (1, "#123f92"), b=(1, 0)),
+                "#0c2f70", 1.8)
+    label = rect(47, 62, 34, 40, 4, steel(), "#0c2f70", 1.2)
+    sign = (path("M64 96V69M64 90L55 83V78M64 86L73 79V75", edge="#2c4a7c",
+                 w=3) +
+            oval(64, 97, 3.6, 3.6, "#2c4a7c") + oval(55, 77, 3, 3, "#2c4a7c") +
+            rect(70.5, 71.5, 5, 5, .5, "#2c4a7c") +
+            path("M64 64.500L68 71H60Z", "#2c4a7c"))
+    light = path("M42 50Q42 42 50 42H62V118H50Q42 118 42 110Z",
+                 grad((0, "#ffffff70"), (1, "#ffffff08")))
+    lamp = oval(64, 50, 4, 4, ball((0, "#f4ffd8"), (.5, "#9ae83c"),
+                                   (1, "#3c8a10")), "#0c2f70", 1)
+    return (floor(66, 116, 46, 7, .36) +
+            group(plug + body + label + sign + light + lamp,
+                  "translate(0 -1) rotate(38 64 64) translate(6 6) "
+                  "scale(.9)"))
+
+
+@icon
+def screens():
+    """Two of them, one behind the other"""
+    def one(x, y, k, top, low):
+        foot = (oval(64, 104, 20, 5, steel(), "#5b6672", 1.3) +
+                path("M57 86H71L73 103H55Z", metal(), "#66717d", 1.2))
+        rim = rect(10, 20, 108, 70, 6, grad((0, "#fbfcfd"), (.5, "#c3ccd5"),
+                                            (1, "#8a96a2"), b=(.3, 1)),
+                   "#505b67", 1.9)
+        face = rect(17, 27, 94, 55, 2, grad((0, top), (1, low)), "#1b232d",
+                    1.6)
+        light = path("M18 28H110V48Q60 46 18 64Z",
+                     grad((0, "#ffffff90"), (1, "#ffffff14")))
+        return group(foot + rim + face + light,
+                     f"translate({x} {y}) scale({k})")
+    return (floor(68, 115, 50, 7) + one(40, 2, .68, "#5d6b7e", "#10151c") +
+            drop(one(0, 24, .84, "#2f86e0", "#123f92"), 3, 2, .5))
+
+
+@icon
+def update():
+    """An arrow of glass that goes around a planet's ring"""
+    def turn(a):
+        d = ("M20 60A44 44 0 0 1 91 27L100 17L106 50L73 47L82 37"
+             "A30 30 0 0 0 34 60Z")
+        return (group(path(d, grad((0, "#c8f4a0"), (.45, "#4cb032"),
+                                   (1, "#1c7016")), "#165c10", 1.8) +
+                      path("M25 56A39 39 0 0 1 90 31L98 23",
+                           edge="#ffffffa0", w=3.4),
+                      f"rotate({a} 64 63)"))
+    return (floor(66, 114, 44, 8) + turn(0) + turn(180) +
+            oval(64, 63, 15, 15, ball((0, "#d4f7ff"), (.45, "#2f86e0"),
+                                      (1, "#0c2470")), "#0c2470", 1.6))
+
+
+@icon
 def snake():
     face = (rect(7, 9, 114, 108, 12, steel(), "#4a5561", 1.8) +
             rect(15, 17, 98, 92, 7, grad((0, "#2f4438"), (1, "#0a130d")),

@@ -93,6 +93,7 @@ settings_reset(void)
 	for (i = 0; i < OPTIONS; i++)
 		*value_of(&options[i]) = options[i].usual;
 	settings.picture[0] = settings.apps[0] = '\0';
+	settings.keyboard[0] = settings.keyboard2[0] = '\0';
 }
 
 void
@@ -117,6 +118,12 @@ settings_load(void)
 			if (strcmp(row, "apps") == 0)
 				snprintf(settings.apps,
 				    sizeof(settings.apps), "%s", value);
+			if (strcmp(row, "keyboard") == 0)
+				snprintf(settings.keyboard,
+				    sizeof(settings.keyboard), "%.15s", value);
+			if (strcmp(row, "keyboard2") == 0)
+				snprintf(settings.keyboard2,
+				    sizeof(settings.keyboard2), "%.15s", value);
 			/* Until everything became square, its name was this,
 			 * and round was usual. */
 			if (strcmp(row, "corners") == 0 &&
@@ -181,6 +188,8 @@ settings_save(void)
 	if (strchr(settings.picture, '\n') == NULL)
 		fprintf(f, "picture=%s\n", settings.picture);
 	fprintf(f, "apps=%s\n", settings.apps);
+	fprintf(f, "keyboard=%s\nkeyboard2=%s\n", settings.keyboard,
+	    settings.keyboard2);
 	ok = !ferror(f);
 	if (fclose(f) != 0 || !ok || rename(new, path) < 0) {
 		fprintf(stderr, "bryair-desktop: can't save the settings: "

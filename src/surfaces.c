@@ -15,6 +15,7 @@
 #include "programs.h"
 #include "serve.h"
 #include "serve-in.h"
+#include "keys.h"
 
 enum { CORNER = 13, PATIENCE = 4000, NEST_MOST = 32 };
 
@@ -670,13 +671,23 @@ mods_send(bool anyway)
 	unsigned mods = input_mods(&caps);
 	/* In the order of X11: Shift, Lock, Control, Mod1 (Alt), Mod4 */
 	unsigned held = (mods & MOD_SHIFT ? 1 : 0) | (mods & MOD_CTRL ? 4 : 0) |
-	    (mods & MOD_ALT ? 8 : 0) | (mods & MOD_SUPER ? 64 : 0);
+	    (mods & MOD_ALT ? 8 : 0) | (mods & MOD_SUPER ? 64 : 0) |
+	    (mods & MOD_ALTGR ? 128 : 0);
+	unsigned all = held | (caps ? 256 : 0) | (keys_which() ? 512 : 0);
 
-	if (!anyway && mods_sent == (held | (caps ? 256 : 0)))
+	if (!anyway && mods_sent == all)
 		return;
-	mods_sent = held | (caps ? 256 : 0);
+	mods_sent = all;
 	event_all(keys->peer, T_KEYBOARD, 0, 4, "uuuuu", serial_next(), held,
-	    0, caps ? 2 : 0, 0);
+	    0, caps ? 2 : 0, keys_which());
+}
+
+/* The layout, too: it's told in the same way. */
+void
+mods_changed(void)
+{
+	if (keys != NULL)
+		mods_send(false);
 }
 
 static void

@@ -4,6 +4,7 @@
  * tests. A line of it is one of
  *   move X Y | down [N] | up [N] | click X Y [N] | double X Y | drag X Y X2 Y2
  *   to X Y (in steps) | wheel N | type TEXT | key [super+][ctrl+][alt+][shift+]NAME
+ *   press CODE  (a key by its evdev number)
  *   lose        (the graphics card stops working)
  *   check on    (see that no change to the screen is ever missed)
  *   settle      (wait until the installer isn't looking for something or at work)
@@ -95,7 +96,7 @@ code_of(const char *name)
 		const char *name;
 		int code;
 	} names[] = { { "super", 125 }, { "ctrl", 29 }, { "alt", 56 },
-	    { "shift", 42 }, { "enter", 28 }, { "tab", 15 }, { "esc", 1 },
+	    { "altgr", 100 }, { "shift", 42 }, { "enter", 28 }, { "tab", 15 }, { "esc", 1 },
 	    { "space", 57 }, { "backspace", 14 }, { "up", 103 },
 	    { "down", 108 }, { "left", 105 }, { "right", 106 },
 	    { "home", 102 }, { "end", 107 }, { "pageup", 104 },
@@ -103,16 +104,26 @@ code_of(const char *name)
 	    { "insert", 110 }, { "f1", 59 }, { "f2", 60 },
 	    { "f4", 62 }, { "print", 99 }, { "mute", 113 },
 	    { "quieter", 114 }, { "louder", 115 } };
-	bool shift;
+	unsigned mods;
+	int code;
 	size_t i;
 
 	for (i = 0; i < sizeof(names) / sizeof(*names); i++)
 		if (strcmp(names[i].name, name) == 0)
 			return names[i].code;
-	if (name[0] == '\0' || name[1] != '\0' ||
-	    key_to_code(name[0], &shift) == 0)
-		die("script line %d: no key is called \"%s\"", nline, name);
-	return key_to_code(name[0], &shift);
+	if (name[0] != '\0' && name[1] == '\0') {
+		code = key_to_code((unsigned char)name[0], &mods);
+		/* Shortcuts have the letters of the other keyboard, if this
+		 * one has none of them. */
+		for (i = 1; i < KEY_CODES && code == 0 && keys_layout(1) !=
+		    NULL; i++)
+			if (keys_table(1)[i][0] == (unsigned char)name[0])
+				code = (int)i;
+		if (code != 0)
+			return code;
+	}
+	die("script line %d: no key is called \"%s\"", nline, name);
+	return 0;
 }
 
 static void
@@ -183,17 +194,26 @@ step(char *line)
 	} else if (strcmp(cmd, "wheel") == 0 && n == 1)
 		input_wheel(a);
 	else if (strcmp(cmd, "type") == 0) {
-		for (; *rest != '\0'; rest++) {
-			bool shift;
-			int code = key_to_code(*rest, &shift);
+		const char *p = rest;
 
-			if (shift)
+		while (*p != '\0') {
+			unsigned mods;
+			int code = key_to_code(utf8_next(&p), &mods);
+
+			if (mods & MOD_SHIFT)
 				input_key(42, true);
+			if (mods & MOD_ALTGR)
+				input_key(100, true);
 			input_key(code, true);
 			input_key(code, false);
-			if (shift)
+			if (mods & MOD_ALTGR)
+				input_key(100, false);
+			if (mods & MOD_SHIFT)
 				input_key(42, false);
 		}
+	} else if (strcmp(cmd, "press") == 0 && n == 1) {
+		input_key(a, true);
+		input_key(a, false);
 	} else if (strcmp(cmd, "key") == 0)
 		press_key(rest);
 	else if (strcmp(cmd, "hold") == 0)

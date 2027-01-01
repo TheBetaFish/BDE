@@ -7,7 +7,10 @@
 
 #include "gate.h"
 #include "install.h"
+#include "keys.h"
 #include "net.h"
+#include "pick.h"
+#include "place.h"
 #include "session.h"
 #include "shell.h"
 
@@ -195,6 +198,11 @@ static struct account people[PEOPLE];
 static int npeople, chosen, first;	/* first: the upper one that's shown */
 static struct surface *small_logo;
 static bool caps_shown;
+/* What the plate is about. A new computer asks for all of it, one by one. */
+static enum { PAGE_KEYS, PAGE_ZONE, PAGE_WHO } page;
+static struct picker picker;
+static struct rect picker_rect;
+static struct ui page_ui;
 static bool bare;			/* there's no room for the logo */
 
 /* What's on the background */
@@ -234,7 +242,8 @@ gate_shut(void)
 static const char *
 gate_title(void)
 {
-	return live ? install_title() : welcome ? "Welcome to bryairBSD" : shut == GATE_LOCK ?
+	return live ? install_title() : page == PAGE_KEYS && !welcome ?
+	    "Keyboard" : page == PAGE_ZONE ? "Where Are You?" : welcome ? "Welcome to bryairBSD" : shut == GATE_LOCK ?
 	    "Locked" : "bryairBSD";
 }
 
@@ -273,6 +282,109 @@ plate_width(void)
 	return w > screen->w ? screen->w : w;
 }
 
+/* ---- Pages with a list ---- */
+
+enum { LIST_H = 292 };
+
+static void plate_fit(void);
+
+static void
+page_open(int which)
+{
+	const struct layout *l = keys_layout(0);
+
+	picker_end(&picker);
+	page = which;
+	page_ui = (struct ui){ 0 };
+	if (page == PAGE_KEYS)
+		picker_begin(&picker, keyboard_row, nlayouts, (int)(l -
+		    layouts), "Search, or try the keys here");
+	else if (page == PAGE_ZONE)
+		picker_begin(&picker, zone_row, zones_count(),
+		    zone_find(place.zone), "Search for a city or a country");
+}
+
+/* Something else is chosen: see and feel it at once. */
+static void
+page_chose(void)
+{
+	if (picker.chosen < 0)
+		return;
+	if (page == PAGE_KEYS) {
+		keys_layouts(layouts[picker.chosen].id, "");
+		if (welcome)
+			place_set(PLACE_KEYBOARD, layouts[picker.chosen].id);
+	} else
+		place_set(PLACE_ZONE, zone_at(picker.chosen)->id);
+}
+
+static void
+page_next(void)
+{
+	/* What was found by typing isn't used yet. */
+	if (page == PAGE_KEYS || picker.chosen != zone_find(place.zone))
+		page_chose();
+	page_open(page == PAGE_KEYS && welcome && zones_count() > 1 ?
+	    PAGE_ZONE : PAGE_WHO);
+}
+
+static int
+page_do(struct surface *s, const struct mouse *m, int x, int y, int w)
+{
+	struct ui *u = &page_ui;
+	int half = (w - 10) / 2;
+	bool on, back = false;
+
+	y += text_lines(s, x, y, w, page == PAGE_ZONE ? "For the clock. Look "
+	    "for the biggest city near you, or for your country." : welcome ?
+	    "Which keyboard is this?" : "For logging in this time. What you "
+	    "choose in the settings stays.", 14, theme.ink) + 10;
+	picker_rect = (struct rect){ x, y, w, LIST_H };
+	if (s != NULL)
+		picker_draw(&picker, s, picker_rect);
+	if (m != NULL && picker_mouse(&picker, NULL, picker_rect, m))
+		page_chose();
+	y += LIST_H + 14;
+	ui_begin(u, s, m, x, y, w);
+	if (page == PAGE_ZONE)
+		back = ui_button(u, (struct rect){ x, y, half, 32 }, "Back",
+		    BUTTON_PLAIN);
+	on = ui_button(u, (struct rect){ page == PAGE_ZONE ? x + half + 10 : x,
+	    y, page == PAGE_ZONE ? half : w, 32 }, welcome ? "Next" : "Done",
+	    BUTTON_MAIN);
+	ui_end(u);
+	if (on)
+		page_next();
+	else if (back)
+		page_open(PAGE_KEYS);
+	return y + 32;
+}
+
+/* Under the button to log in: which keyboard this takes it for */
+static int
+keys_do(struct surface *s, const struct mouse *m, int y, int w)
+{
+	struct ui *u = &page_ui;
+	const struct layout *other = keys_layout(!keys_which());
+	char say[96];
+	int half = (w - 10) / 2;
+
+	ui_begin(u, s, m, SIDES, y, w);
+	snprintf(say, sizeof(say), "Keyboard: %s", keys_layout(keys_which())->
+	    name);
+	if (s != NULL)
+		text_fit(s, SIDES, y + 20, w, say, 13, 0, theme.soft);
+	y += 30;
+	if (ui_button(u, (struct rect){ SIDES, y, other != NULL ? half : w,
+	    28 }, "Change Keyboard", BUTTON_PLAIN))
+		page_open(PAGE_KEYS);
+	else if (other != NULL && ui_button(u, (struct rect){ SIDES + half +
+	    10, y, half, 28 }, other->sign, BUTTON_PLAIN))
+		keys_switch();
+	ui_end(u);
+	return y + 28;
+}
+
 /* Lay out the plate, and draw it or handle the mouse. */
 static int
 plate_do(struct surface *s, const struct mouse *m, int *high)
@@ -296,6 +408,10 @@ plate_do(struct surface *s, const struct mouse *m, int *high)
 		what = install_do(s, m, SIDES, y + 6, w, &y);
 		*high = y + 24;
 		return what;
+	}
+	if (page != PAGE_WHO) {
+		*high = page_do(s, m, SIDES, y, w) + 24;
+		return FORM_NOTHING;
 	}
 	if (welcome)
 		y += text_lines(s, SIDES, y, w, "Make your account. Its password is "
@@ -326,6 +442,7 @@ plate_do(struct surface *s, const struct mouse *m, int *high)
 			    theme.ink);
 		y += 24;
 	}
+	y = keys_do(s, m, y + 8, w);
 	*high = y + 24;
 	return what;
 }
@@ -398,6 +515,7 @@ form_begin(void)
 	else
 		npeople = accounts_list(people, PEOPLE);
 	welcome = npeople == 0 && !live;
+	page_open(welcome ? PAGE_KEYS : PAGE_WHO);
 	chosen = first = 0;
 	forget(&form, sizeof(form));
 	form.name = form.full = -1;
@@ -434,6 +552,7 @@ gate_open(const char *name)
 	int i;
 
 	form_forget(&form);
+	picker_end(&picker);
 	shut = GATE_OPEN;
 	for (i = 0; i < PARTS; i++) {
 		surface_free(parts[i].pic);
@@ -500,6 +619,14 @@ gate_key(const struct key *k)
 		return;
 	if (live)
 		gate_did(install_key(k));
+	else if (page != PAGE_WHO) {
+		if (k->ch == '\r')
+			page_next();
+		else if (k->ch == 27 && (page == PAGE_ZONE || !welcome))
+			page_open(page == PAGE_ZONE ? PAGE_KEYS : PAGE_WHO);
+		else if (picker_key(&picker, picker_rect, k))
+			page_chose();
+	}
 	else if (npeople > 1 && (k->ch == K_UP || k->ch == K_DOWN)) {
 		chosen = (chosen + (k->ch == K_UP ? npeople - 1 : 1)) %
 		    npeople;
@@ -534,6 +661,7 @@ void
 gate_mouse(const struct mouse *m)
 {
 	int hot = form.ui.hot, active = form.ui.active, high;
+	int page_hot = page_ui.hot, row = picker.hover;
 	struct mouse in = *m;
 
 	if (shut == GATE_LOGIN && !busy && !hidden(POWERS)) {
@@ -546,8 +674,23 @@ gate_mouse(const struct mouse *m)
 	in.y = m->y - parts[PLATE].at.y;
 	gate_did(plate_do(NULL, &in, &high));
 	if (gate_shut() && (m->what == MOUSE_DOWN || m->what == MOUSE_UP ||
-	    live || form.ui.hot != hot || form.ui.active != active))
+	    live || form.ui.hot != hot || form.ui.active != active ||
+	    page_ui.hot != page_hot || picker.hover != row ||
+	    picker.scroll.dragging))
 		plate_fit();
+}
+
+void
+gate_wheel(float steps)
+{
+	float x, y;
+
+	if (page == PAGE_WHO || live)
+		return;
+	input_where(&x, &y);
+	gate_mouse(&(struct mouse){ .what = MOUSE_WHEEL, .x = (int)x, .y =
+	    (int)y, .wheel = steps });
+	plate_fit();
 }
 
 int
@@ -564,7 +707,9 @@ gate_step(void)
 	    tm);
 	if (strcmp(str, time_text) != 0) {
 		memcpy(time_text, str, sizeof(str));
-		strftime(date_text, sizeof(date_text), "%A, %B %e", tm);
+		strftime(date_text, sizeof(date_text), "%A, %B", tm);
+		snprintf(date_text + strlen(date_text), sizeof(date_text) -
+		    strlen(date_text), " %d", tm->tm_mday);
 		parts[TIME].dirty = true;
 	}
 	input_mods(&caps);

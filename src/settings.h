@@ -25,6 +25,7 @@ struct settings {
 	int gpu;			/* let the graphics card draw */
 	int files_grid, files_hidden, files_sort, files_reverse;
 	char picture[PATH_MAX];
+	char keyboard[16], keyboard2[16];	/* ids of layouts, or "" */
 	char apps[512];		/* kept in the bar, with ; after each */
 };
 extern struct settings settings;

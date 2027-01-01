@@ -10,6 +10,7 @@
 #include "accounts.h"
 #include "driver.h"
 #include "net.h"
+#include "place.h"
 
 /* From the desktop's side */
 void session_start(void);
@@ -28,6 +29,8 @@ bool session_net(struct net_ask *a, struct net_state *s);
 /* The same about the graphics card's driver, which those who manage the
  * computer can also get */
 bool session_driver(bool get, struct driver_state *s);
+/* The time zone and the login screen's keyboard */
+bool session_place(const struct place_ask *a, struct place_state *s);
 /* Is this the user's password? After a wrong one, the next answer is slow. */
 bool session_check(const char *password);
 /* What went wrong with these, or NULL */

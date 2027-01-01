@@ -18,7 +18,8 @@ enum {
 	K_INSERT, K_DELETE, K_SUPER, K_MENU, K_PRINT,
 	K_F1, K_F12 = K_F1 + 11,
 };
-enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8 };
+enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8,
+	MOD_ALTGR = 16 };
 
 struct key {
 	uint32_t ch;		/* what it types, or one of the above */
@@ -45,7 +46,8 @@ enum icon { ICON_NONE, ICON_TERMINAL, ICON_FOLDER, ICON_FILE, ICON_PICTURE,
 	ICON_EDITOR, ICON_CALCULATOR, ICON_MONITOR, ICON_PAINT, ICON_MINES,
 	ICON_BRUSH, ICON_CUT, ICON_COPY, ICON_PASTE, ICON_TRASH, ICON_CAMERA,
 	ICON_HOME, ICON_DOCUMENTS, ICON_DOWNLOADS, ICON_PICTURES,
-	ICON_COMPUTER, ICON_SOUND, ICON_NETWORK, ICON_APP, ICON_COUNT };
+	ICON_COMPUTER, ICON_SOUND, ICON_NETWORK, ICON_CLOCK, ICON_STICK,
+	ICON_SCREENS, ICON_UPDATE, ICON_APP, ICON_COUNT };
 
 struct window;
 
@@ -225,7 +227,7 @@ void calculator_open(void);
 void monitor_open(void);
 void mines_open(void);
 enum { PAGE_BACKGROUND, PAGE_LOOK, PAGE_WINDOWS, PAGE_BAR, PAGE_SOUND,
-	PAGE_NETWORK, PAGE_INPUT, PAGE_TERMINAL, PAGE_ACCOUNTS };
+	PAGE_NETWORK, PAGE_INPUT, PAGE_TIME, PAGE_TERMINAL, PAGE_ACCOUNTS };
 
 /* Dialogs. The id is passed on, so that nothing refers to a closed window. */
 void ask_open(const char *question, const char *button, void (*yes)(void));
@@ -284,6 +286,7 @@ void input_button(int code, bool down);
 void input_wheel(float steps);
 void input_key(int code, bool down);
 unsigned input_mods(bool *caps);
+void keys_switch(void);		/* to the other keyboard layout */
 void input_lost(void);		/* no keys and buttons are held any more */
 void output_resized(int w, int h);
 void output_redraw(void);

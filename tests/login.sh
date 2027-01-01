@@ -30,7 +30,10 @@ use() {
 
 # The first account: what's wrong with it is said, and nothing opens until it's
 # right. The user name comes from the name.
+# The keyboard is asked for first.
 FIRST='check on
+wait 100
+key enter
 wait 100
 type Robin Reed
 key enter
@@ -68,6 +71,8 @@ END
 
 use wrong -l <<END &
 check on
+wait 100
+key enter
 wait 100
 type Robin Reed
 key tab

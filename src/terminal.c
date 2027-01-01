@@ -14,6 +14,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "keys.h"
 #include "look.h"
 
 enum { PAD = 6, HISTORY = 5000, MAXPARAMS = 32 };
@@ -1210,7 +1211,8 @@ term_key(struct window *w, const struct key *k)
 	bool ctrl = k->mods & MOD_CTRL, shift = k->mods & MOD_SHIFT;
 	bool alt = k->mods & MOD_ALT;
 	int mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
-	char c = (char)k->ch;
+	char c = (char)k->ch, typed[4];
+	struct key bare = *k;
 	size_t i;
 
 	if (ctrl && shift && k->plain == 'c') {
@@ -1263,8 +1265,10 @@ term_key(struct window *w, const struct key *k)
 			c = k->plain & 31;
 		else if (k->plain == ' ' || k->ch == '@' || k->plain == '2')
 			c = 0;
-		else if (strchr("[\\]", k->plain) != NULL)
+		else if (k->plain >= '[' && k->plain <= ']')
 			c = k->plain & 31;
+		else if (k->ch >= '[' && k->ch <= ']')
+			c = k->ch & 31;
 		else if (k->plain == '/' || k->plain == '-')
 			c = 31;
 		else if (k->ch == 127)
@@ -1272,7 +1276,11 @@ term_key(struct window *w, const struct key *k)
 	}
 	if (alt)
 		send_bytes(t, "\033", 1);
-	send_bytes(t, &c, 1);
+	bare.mods = 0;
+	if (!ctrl && key_text(&bare, typed) > 1)
+		send_bytes(t, typed, (size_t)key_text(&bare, typed));
+	else
+		send_bytes(t, &c, 1);
 }
 
 static void

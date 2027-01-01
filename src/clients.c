@@ -299,7 +299,8 @@ client_released(struct window *w, const struct key *k)
 {
 	struct remote *r = w->data;
 
-	SEND(r->client, WIRE_KEY, r->id, 0, k->ch, k->plain, k->mods);
+	SEND(r->client, WIRE_KEY, r->id, 0, k->ch, k->plain,
+	    k->mods & ~(unsigned)MOD_ALTGR);
 }
 
 static void

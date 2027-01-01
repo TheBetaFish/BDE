@@ -16,6 +16,8 @@ void serve_dispatch(const struct pollfd *fds, int n);
 bool serve_waiting(void);	/* somebody wants to know about a picture */
 void serve_shown(void);		/* a picture is on the screen */
 void serve_clipboard(void);	/* another text was copied */
+void serve_keymap(void);	/* keys type something else now */
+void mods_changed(void);	/* or only the layout */
 void serve_resized(void);	/* the screen has another size */
 bool serve_ask_all(void);	/* to close; true if any has a window */
 

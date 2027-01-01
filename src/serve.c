@@ -19,6 +19,7 @@
 
 #include "clients.h"
 #include "keymap.h"
+#include "keys.h"
 #include "serve.h"
 #include "serve-in.h"
 
@@ -860,11 +861,16 @@ static void
 keymap_send(struct object *keyboard)
 {
 	static char map[KEYMAP_ROOM];
+	static const struct layout *made[2];
 	static size_t size;
 	int fd = memfd_create("bde-keymap", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 
-	if (size == 0)
+	if (size == 0 || made[0] != keys_layout(0) || made[1] !=
+	    keys_layout(1)) {
 		size = keymap_make(map, sizeof(map));
+		made[0] = keys_layout(0);
+		made[1] = keys_layout(1);
+	}
 	if (fd < 0 || write(fd, map, size) != (ssize_t)size) {
 		if (fd >= 0)
 			close(fd);
@@ -877,6 +883,21 @@ keymap_send(struct object *keyboard)
 	if (keyboard->version >= 4)
 		event(keyboard, 5, "ii", settings.repeat_rate,
 		    settings.repeat_delay);
+}
+
+/* Other keyboard layouts */
+void
+serve_keymap(void)
+{
+	uint32_t k;
+	int i;
+
+	for (i = 0; i < SERVE_PEERS; i++)
+		for (k = 1; peers[i] != NULL && k < peers[i]->nobjects; k++)
+			if (peers[i]->objects[k] != NULL &&
+			    peers[i]->objects[k]->type == T_KEYBOARD)
+				keymap_send(peers[i]->objects[k]);
+	mods_changed();
 }
 
 static void

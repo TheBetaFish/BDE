@@ -17,6 +17,7 @@ void gate_begin(enum gate how, void (*open)(const char *name));
 void gate_resized(void);
 void gate_key(const struct key *k);
 void gate_mouse(const struct mouse *m);
+void gate_wheel(float steps);
 bool gate_needs_paint(void);
 void gate_paint(void);
 void gate_draw(struct surface *s);

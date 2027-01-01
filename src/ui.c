@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "keys.h"
 #include "look.h"
 
 /* ---- Text fields ---- */
@@ -62,6 +63,8 @@ field_key(struct field *f, const struct key *k)
 {
 	int len = (int)strlen(f->text);
 	bool ctrl = k->mods & MOD_CTRL, all = f->all;
+	char typed[4];
+	int n;
 
 	if (ctrl && k->plain == 'a') {
 		f->all = len > 0;
@@ -101,13 +104,10 @@ field_key(struct field *f, const struct key *k)
 			field_cut(f, 0, len);
 		field_insert(f, s, strcspn(s, "\r\n\t"));
 		return true;
-	} else if (k->ch >= ' ' && k->ch < 127 &&
-	    !(k->mods & (MOD_CTRL | MOD_ALT))) {
-		char c = (char)k->ch;
-
+	} else if ((n = key_text(k, typed)) > 0) {
 		if (all)
 			field_cut(f, 0, len);
-		field_insert(f, &c, 1);
+		field_insert(f, typed, (size_t)n);
 		return true;
 	}
 	return false;

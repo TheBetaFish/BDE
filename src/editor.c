@@ -12,6 +12,7 @@
 #include <strings.h>
 #include <unistd.h>
 
+#include "keys.h"
 #include "look.h"
 
 enum { HEAD = 34, FOOT = 20, PAD = 8, SIZE = 15, TAB = 8, MOST = 32 << 20 };
@@ -756,7 +757,8 @@ editor_key(struct window *w, const struct key *k)
 {
 	struct editor *e = w->data;
 	bool ctrl = k->mods & MOD_CTRL, shift = k->mods & MOD_SHIFT;
-	int h, at = e->cursor, page;
+	int h, at = e->cursor, page, n;
+	char typed[4];
 
 	text_cell(SIZE, NULL, &h, NULL);
 	page = text_rect(w).h / h - 1;
@@ -864,12 +866,10 @@ editor_key(struct window *w, const struct key *k)
 		break;
 	}
 	default:
-		if ((k->ch >= ' ' && k->ch < 127 && !ctrl && !(k->mods &
-		    MOD_ALT)) || k->ch == '\t') {
-			char c = (char)k->ch;
-
-			insert(w, &c, 1);
-		}
+		if (k->ch == '\t')
+			insert(w, "\t", 1);
+		else if ((n = key_text(k, typed)) > 0)
+			insert(w, typed, n);
 		return;
 	}
 	e->want = col_of(e, e->cursor);

@@ -13,6 +13,7 @@
 #include "install.h"
 #include "look.h"
 #include "net.h"
+#include "place.h"
 #include "programs.h"
 #include "session.h"
 #include "sound.h"
@@ -113,6 +114,7 @@ login(void)
 	settings.gpu = 0;
 	if (!output_console())
 		return NULL;
+	place_start();
 	desk_login(logged_in);
 	desk_run();
 	output.close();
@@ -163,12 +165,15 @@ main(int argc, char *argv[])
 		    "/nonexistent");
 		driver_pretend(getenv("BDE_DRIVER") != NULL ?
 		    getenv("BDE_DRIVER") : "/nonexistent");
+		place_pretend(getenv("BDE_PLACE") != NULL ?
+		    getenv("BDE_PLACE") : "/nonexistent");
 		sound_pretend(getenv("BDE_SOUND") != NULL ?
 		    getenv("BDE_SOUND") : "/nonexistent");
 		output_test(script, w, h);
 	} else if (!output_wayland(w, h) && !output_console())
 		die("there is no screen to use. On Linux it has to be started "
 		    "from a Wayland desktop.");
+	place_start();
 	desk_run();
 	output.close();
 	return 0;

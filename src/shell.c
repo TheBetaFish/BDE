@@ -11,6 +11,7 @@
 
 #include "gate.h"
 #include "install.h"
+#include "keys.h"
 #include "net.h"
 #include "programs.h"
 #include "session.h"
@@ -49,6 +50,7 @@ static void set_bar(void) { settings_open(PAGE_BAR); }
 static void set_sound(void) { settings_open(PAGE_SOUND); }
 static void set_network(void) { settings_open(PAGE_NETWORK); }
 static void set_input(void) { settings_open(PAGE_INPUT); }
+static void set_time(void) { settings_open(PAGE_TIME); }
 static void set_terminal(void) { settings_open(PAGE_TERMINAL); }
 
 static void power_off(void) { session_power(false); }
@@ -83,14 +85,16 @@ static const struct program others[] = {
 	    "theme dark light mode accent corners settings" },
 	{ "Window Settings", ICON_SETTINGS, set_windows,
 	    "animations shadows buttons" },
-	{ "Bar and Clock Settings", ICON_SETTINGS, set_bar,
-	    "taskbar panel time" },
+	{ "Bar Settings", ICON_SETTINGS, set_bar,
+	    "taskbar panel" },
 	{ "Sound Settings", ICON_SOUND, set_sound,
 	    "volume speakers headphones microphone audio" },
 	{ "Network Settings", ICON_NETWORK, set_network,
 	    "wi-fi wifi wireless internet cable" },
+	{ "Date and Time Settings", ICON_CLOCK, set_time,
+	    "zone clock hour summer country city" },
 	{ "Mouse and Keyboard Settings", ICON_SETTINGS, set_input,
-	    "speed scroll repeat" },
+	    "speed scroll repeat layout language accents" },
 	{ "Terminal Settings", ICON_SETTINGS, set_terminal, "font colors" },
 	{ "Take a Screenshot", ICON_CAMERA, screenshot, "picture screen" },
 	/* This one is only there on the USB stick. */
@@ -209,7 +213,7 @@ panel(struct surface *s)
 
 /* ---- The bar ---- */
 
-enum part { PART_NONE, PART_START, PART_PIN, PART_TASK, PART_NET,
+enum part { PART_NONE, PART_START, PART_PIN, PART_TASK, PART_KEYS, PART_NET,
 	PART_SOUND, PART_CLOCK, PART_REST };
 
 static struct slot {
@@ -280,7 +284,7 @@ bar_layout(void)
 	int room, each, most = settings.bar_names ? 176 : icon;
 	int sign = h >= 50 ? 38 : 32, signs = 0;
 
-	signs = ((net_here() ? 1 : 0) + (sound.here ? 1 : 0)) * sign;
+	signs = ((keys_layout(1) != NULL ? 1 : 0) + (net_here() ? 1 : 0) + (sound.here ? 1 : 0)) * sign;
 	clock += signs > 0 ? signs + 4 : 0;
 
 	slots[n++] = (struct slot){ PART_START, 0, { 0, 0, x, h } };
@@ -305,6 +309,10 @@ bar_layout(void)
 		slots[n++] = (struct slot){ PART_TASK, i, { x + 2, 4, each - 4,
 		    h - 8 } };
 	x = screen->w - clock;
+	if (keys_layout(1) != NULL) {
+		slots[n++] = (struct slot){ PART_KEYS, 0, { x, 0, sign, h } };
+		x += sign;
+	}
 	if (net_here()) {
 		slots[n++] = (struct slot){ PART_NET, 0, { x, 0, sign, h } };
 		x += sign;
@@ -435,6 +443,19 @@ bar_paint(void)
 				    0x40ffffff);
 			program_draw(s, pinned[p->index], r.x + (r.w - icon) /
 			    2, r.y + (r.h - icon) / 2, icon);
+		} else if (p->part == PART_KEYS) {
+			const char *sign = keys_layout(keys_which())->sign;
+			int x = r.x + (r.w - text_width(sign, size, TEXT_BOLD))
+			    / 2;
+
+			if (hot)
+				round_fill(s, (struct rect){ r.x + 1, 4, r.w -
+				    2, h - 8 }, round, round, 0x60ffffff,
+				    0x38ffffff);
+			if (!glass && !theme.dark)
+				text(s, x, (h + 10) / 2 + 1, sign, size,
+				    TEXT_BOLD, 0x90ffffff);
+			text(s, x, (h + 10) / 2, sign, size, TEXT_BOLD, ink);
 		} else if (p->part == PART_NET || p->part == PART_SOUND) {
 			int size = h >= 50 ? 24 : h >= 40 ? 20 : 17;
 			int x = r.x + (r.w - size) / 2, y = (h + 1 - size) / 2;
@@ -1032,7 +1053,7 @@ pin_menu(const struct program *p)
 /* ---- The menus of the desktop and the bar ---- */
 
 enum { D_TERMINAL, D_FILES, D_NEXT, D_BACKGROUND, D_LOOK, D_DARK, D_SHOT,
-	D_SHOW, D_SETTINGS, D_BAR, D_CLOCK24, D_SECONDS, D_DATE, D_MONITOR,
+	D_SHOW, D_SETTINGS, D_BAR, D_TIME, D_CLOCK24, D_SECONDS, D_DATE, D_MONITOR,
 	D_TOP, D_CENTER, D_NAMES };
 
 static void
@@ -1089,6 +1110,8 @@ desktop_do(unsigned id, int cmd)
 		show_desktop();
 	else if (cmd == D_SETTINGS)
 		open_settings();
+	else if (cmd == D_TIME)
+		settings_open(PAGE_TIME);
 	else if (cmd == D_BAR)
 		set_bar();
 	else if (cmd == D_MONITOR)
@@ -1156,8 +1179,8 @@ clock_menu(void)
 		{ .label = "Date", .cmd = D_DATE,
 		    .checked = settings.clock_date },
 		{ 0 },
-		{ .icon = ICON_SETTINGS, .label = "Clock Settings",
-		    .cmd = D_BAR },
+		{ .icon = ICON_CLOCK, .label = "Date and Time Settings",
+		    .cmd = D_TIME },
 	};
 
 	popup_open(items, sizeof(items) / sizeof(*items), desktop_do, 0);
@@ -1676,6 +1699,9 @@ tip_show(void)
 	else if (over.part == PART_TASK && over.index < nwindows)
 		snprintf(tip_text, sizeof(tip_text), "%s",
 		    tasks[over.index]->title);
+	else if (over.part == PART_KEYS)
+		snprintf(tip_text, sizeof(tip_text), "%s",
+		    keys_layout(keys_which())->name);
 	else if (over.part == PART_NET)
 		snprintf(tip_text, sizeof(tip_text), "%s", net_words());
 	else if (over.part == PART_SOUND && sound.muted)
@@ -1874,7 +1900,8 @@ shell_forget(void)
 static void
 set_over(struct slot now)
 {
-	bool names = now.part == PART_PIN || now.part == PART_NET ||
+	bool names = now.part == PART_PIN || now.part == PART_KEYS ||
+	    now.part == PART_NET ||
 	    now.part == PART_SOUND || (now.part == PART_TASK &&
 	    (!settings.bar_names || now.r.w < 60));
 
@@ -1987,6 +2014,12 @@ shell_press(int button)
 	case PART_CLOCK:
 		if (button == 3)
 			clock_menu();
+		break;
+	case PART_KEYS:
+		if (button == 3)
+			settings_open(PAGE_INPUT);
+		else
+			keys_switch();
 		break;
 	case PART_NET:
 		net_menu();

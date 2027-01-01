@@ -16,7 +16,7 @@
 
 enum what { ASK_WHO, ASK_DEVICE, ASK_POWER, ASK_RESTART, ASK_CHECK,
 	ASK_PASSWORD, ASK_ADD, ASK_NET, ASK_SCREEN, ASK_DRIVER,
-	ASK_SCREEN_OURS };
+	ASK_SCREEN_OURS, ASK_PLACE };
 
 struct ask {
 	enum what what;
@@ -24,6 +24,7 @@ struct ask {
 	struct account account;
 	char mine[SECRET_SIZE], password[SECRET_SIZE];
 	struct net_ask net;
+	struct place_ask place;
 };
 
 struct answer {
@@ -32,6 +33,7 @@ struct answer {
 	char wrong[160];
 	struct net_state net;
 	struct driver_state driver;
+	struct place_state place;
 };
 
 static int link_fd = -1;
@@ -269,6 +271,25 @@ session_driver(bool get, struct driver_state *s)
 	return true;
 }
 
+bool
+session_place(const struct place_ask *place_ask, struct place_state *s)
+{
+	struct ask a = { .what = ASK_PLACE, .place = *place_ask };
+	struct answer back;
+
+	if (link_fd >= 0) {
+		if (!ask(&a, &back, NULL))
+			return false;
+		*s = back.place;
+		return true;
+	}
+	/* The login screen, where nobody is yet who may not */
+	if (!output.real && !managed)
+		return false;
+	place_serve(&a.place, geteuid() == 0, s);
+	return true;
+}
+
 static const char *
 account_ask(struct ask *a)
 {
@@ -431,6 +452,7 @@ serve_one(int fd, const struct account *user, struct ask *a)
 
 	/* It comes from the user, so nothing says that it's in order. */
 	a->account.name[NAME_SIZE - 1] = a->account.full[FULL_SIZE - 1] = '\0';
+	a->place.value[ZONE_NAME - 1] = '\0';
 	a->mine[SECRET_SIZE - 1] = a->password[SECRET_SIZE - 1] = '\0';
 	switch (a->what) {
 	case ASK_WHO:
@@ -475,6 +497,10 @@ serve_one(int fd, const struct account *user, struct ask *a)
 	case ASK_DRIVER:
 		driver_serve(a->number == 1 && account_manages(user->name),
 		    &back.driver);
+		break;
+	case ASK_PLACE:
+		place_serve(&a->place, account_manages(user->name),
+		    &back.place);
 		break;
 	default:
 		wrong = "That isn't known here.";
