@@ -79,6 +79,24 @@ between speakers and headphones, plays a sound to try them, and has the micropho
 
 In the window on Linux, the desktop around it does all this, so neither is there.
 
+## Keyboards, time, screens, USB sticks and updates
+
+The very first start asks for the keyboard and the time zone, and Settings has both.
+There are 35 keyboards, with their accents. With two of them, a sign in the bar says
+which one it is, and Super+Space or a click changes it.
+
+Several screens stand side by side, and one that's plugged in is used at once.
+Settings, Screens has their sizes, which one has the bar, and what's left of what. If a
+new size shows nothing, just wait: after 15 seconds it's the old one again. All this
+needs a driver for the graphics card. Without one there's a single screen, and on
+bryairBSD its size can change with a restart.
+
+USB sticks open when they're plugged in, and Files has them at the side, with a button
+to eject them. FAT, Linux's ext2 to ext4, and FreeBSD's own work, and so do CDs.
+
+On bryairBSD, Settings, Updates gets newer versions of the system, and can go back to
+the one before.
+
 ## Making it yours
 
 Right-click the background, or press Super+I. There are light and dark colors,
@@ -189,8 +207,10 @@ keys that are meant for it. It is disconnected when it breaks the rules.
 ## What's missing
 
 - programs made for X11
-- keyboard layouts other than US, and typing accents (they can be pasted)
-- touchpads that report fingers, more than one screen, changing the resolution
+- touchpads that report fingers
+- the keys of Chinese, Japanese and Korean, which need a program in between
+- screens above each other, and letters that are bigger on one with many pixels
+- opening USB sticks with exFAT, as most of those with 64 GB or more have
 - networks of companies and those that only have WPA3; Bluetooth
 - a volume for each program
 - a web browser of its own
@@ -279,6 +299,10 @@ costs something: about 6% of one core on a screen of 1280x800, 16% on 1920x1080 
 | `src/console.c` | screen, mouse and keyboard on bryairBSD |
 | `src/kms.c` | the screen with the graphics card's driver |
 | `src/driver.c` | getting that driver |
+| `src/screens.c` | which screens there are, and how they stand |
+| `src/keys.c`, `src/layouts.c` | keyboards |
+| `src/place.c`, `src/pick.c` | the time zone, and lists with a search |
+| `src/disks.c`, `src/update.c` | USB sticks, and system updates |
 | `src/wayland.c` | a window on another desktop |
 | `src/script.c` | no screen: a script does the clicking, for tests |
 
