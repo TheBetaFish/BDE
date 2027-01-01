@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "driver.h"
 #include "install.h"
 #include "look.h"
 #include "net.h"
@@ -160,6 +161,8 @@ main(int argc, char *argv[])
 		/* A test never touches the computer's own. */
 		net_pretend(getenv("BDE_NET") != NULL ? getenv("BDE_NET") :
 		    "/nonexistent");
+		driver_pretend(getenv("BDE_DRIVER") != NULL ?
+		    getenv("BDE_DRIVER") : "/nonexistent");
 		sound_pretend(getenv("BDE_SOUND") != NULL ?
 		    getenv("BDE_SOUND") : "/nonexistent");
 		output_test(script, w, h);

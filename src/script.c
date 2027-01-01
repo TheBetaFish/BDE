@@ -18,6 +18,7 @@
 #include "gpu.h"
 #include "install.h"
 #include "keys.h"
+#include "kms.h"
 
 static FILE *script;
 static int64_t next;
@@ -49,6 +50,21 @@ no_fds(struct pollfd *fds, int room)
 static void
 nothing(void)
 {
+}
+
+static int
+card_fds(struct pollfd *fds, int room)
+{
+	if (room < 1)
+		return 0;
+	fds[0] = (struct pollfd){ kms_fd(), POLLIN, 0 };
+	return 1;
+}
+
+static void
+card_close(void)
+{
+	kms_stop(false);
 }
 
 static void
@@ -216,8 +232,8 @@ dispatch(struct pollfd *fds, int n)
 {
 	char line[512];
 
-	(void)fds;
-	(void)n;
+	if (n > 0 && (fds[0].revents != 0 || kms_timeout() == 0))
+		kms_events();
 	while (now_ms() >= next) {
 		if (now_ms() < settling && install_waits()) {
 			next = now_ms() + 10;
@@ -243,5 +259,18 @@ output_test(const char *path, int w, int h)
 	output = (struct output){ .name = "script", .w = w, .h = h,
 	    .ready = ready, .present = present, .fds = no_fds,
 	    .dispatch = dispatch, .timeout = timeout, .close = nothing };
+	/* On a graphics card's screen after all, to test that */
+	if (getenv("BDE_SCREEN") != NULL && strcmp(getenv("BDE_SCREEN"),
+	    "card") == 0) {
+		int fd = kms_find();
+
+		if (fd < 0 || !kms_start(fd, &output.w, &output.h))
+			die("there's no graphics card to test with");
+		output.ready = kms_ready;
+		output.present = kms_present;
+		output.fds = card_fds;
+		output.card = kms_buffers;
+		output.close = card_close;
+	}
 	return true;
 }

@@ -14,13 +14,14 @@ SRCS	= src/main.c src/desk.c src/shell.c src/ui.c src/look.c src/wall.c \
 	  src/link.c src/clients.c src/serve.c src/surfaces.c src/keymap.c \
 	  src/net.c src/key.c src/sound.c src/status.c \
 	  src/accounts.c src/session.c src/gate.c src/install.c \
-	  src/programs.c src/gpu.c src/console.c src/wayland.c src/script.c
+	  src/programs.c src/gpu.c src/kms.c src/driver.c \
+	  src/console.c src/wayland.c src/script.c
 HDRS	= src/desk.h src/gfx.h src/letters.h src/keys.h src/look.h src/settings.h \
 	  src/shell.h src/wall.h src/space.h src/color.h src/link.h \
 	  src/clients.h src/serve.h src/serve-in.h src/keymap.h \
 	  src/net.h src/sound.h src/status.h \
 	  src/accounts.h src/session.h src/gate.h src/install.h \
-	  src/programs.h src/gpu.h src/vk.h src/shaders.h lib/bde-wire.h
+	  src/programs.h src/gpu.h src/kms.h src/driver.h src/vk.h src/shaders.h lib/bde-wire.h
 
 # What apps need: the protocol, drawing and letters
 LIBS	= lib/libbde.a
@@ -95,6 +96,7 @@ check: all tests/probe tests/way tests/key apps/hello
 	sh tests/login.sh
 	sh tests/install.sh
 	sh tests/net.sh
+	sh tests/driver.sh
 
 install: all
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib \

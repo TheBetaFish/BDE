@@ -204,6 +204,49 @@ page_background(struct ui *u, struct config *c)
 	return changed;
 }
 
+static void
+note(struct ui *u, const char *text)
+{
+	u->y += text_lines(u->s, u->x, u->y + 2, u->width, text, 14,
+	    theme.soft) + 10;
+}
+
+/* Nothing here if there's no card that could have a driver */
+static void
+page_driver(struct ui *u)
+{
+	char say[256];
+
+	driver_watch();
+	if (driver.state == DRIVER_NONE)
+		return;
+	ui_heading(u, "Graphics card");
+	note(u, driver.name);
+	if (driver.getting)
+		note(u, "Getting its driver. That can take some minutes.");
+	else if (driver.state == DRIVER_RESTART)
+		note(u, "Its driver is installed, and works after a restart.");
+	else if (driver.state == DRIVER_WORKS) {
+		snprintf(say, sizeof(say), "Its driver works%s", card_name() !=
+		    NULL ? ", and the card draws the desktop." : ".");
+		note(u, say);
+	} else {
+		note(u, driver.got < 0 ? "The driver couldn't be installed. Is "
+		    "there a connection to the internet?" : driver.state ==
+		    DRIVER_FAILED ? "There's a driver, but the card doesn't "
+		    "work with it." : "The processor does all the drawing now. "
+		    "With a driver, everything is faster. Drivers are an "
+		    "add-on, and aren't part of bryairBSD.");
+		if (ui_button(u, (struct rect){ u->x, u->y, 190, 30 },
+		    driver.state == DRIVER_FAILED ? "Get It Again" :
+		    "Get the Driver", BUTTON_PLAIN)) {
+			driver_get();
+			settings_dirty(PAGE_LOOK);
+		}
+		u->y += 40;
+	}
+}
+
 static bool
 page_look(struct ui *u)
 {
@@ -243,6 +286,7 @@ page_look(struct ui *u)
 		    "Use the graphics card" :
 		    "Use the graphics card (off after a restart)",
 		    &settings.gpu);
+	page_driver(u);
 	return changed;
 }
 
@@ -324,13 +368,6 @@ page_bar(struct ui *u)
 }
 
 /* A line of text that's about something and nothing to click */
-static void
-note(struct ui *u, const char *text)
-{
-	u->y += text_lines(u->s, u->x, u->y + 2, u->width, text, 14,
-	    theme.soft) + 10;
-}
-
 /* Something to choose from a list: a tick if it's the one, and its name */
 static int
 choice_row(struct ui *u, const char *name, bool on, struct rect *r)

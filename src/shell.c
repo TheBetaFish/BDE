@@ -1788,6 +1788,8 @@ shell_timeout(int64_t now)
 		wait = 1001 - (int)(ts.tv_nsec / 1000000);
 	}
 	net_watch(net_menu_open() || settings_shows(PAGE_NETWORK));
+	if (driver_step(now))
+		settings_dirty(PAGE_LOOK);
 	if (net_step(now)) {
 		net_changed();
 		settings_dirty(PAGE_NETWORK);

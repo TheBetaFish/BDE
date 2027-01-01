@@ -1557,9 +1557,10 @@ family_of(VkPhysicalDevice d)
 	return -1;
 }
 
-/* Its number as a file in /dev, which other programs know it by */
+/* Its number as a file in /dev, which other programs know it by. The other one,
+ * which it has for its screens, is used to look for it, too. */
 static uint64_t
-number_of(VkPhysicalDevice d, bool known)
+number_of(VkPhysicalDevice d, bool known, uint64_t *other)
 {
 	VkPhysicalDeviceDrmPropertiesEXT drm = {
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT };
@@ -1567,9 +1568,12 @@ number_of(VkPhysicalDevice d, bool known)
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
 		.pNext = &drm };
 
+	*other = 0;
 	if (!known)
 		return 0;
 	vkGetPhysicalDeviceProperties2(d, &is);
+	if (drm.hasPrimary)
+		*other = makedev(drm.primaryMajor, drm.primaryMinor);
 	return drm.hasRender ? makedev(drm.renderMajor, drm.renderMinor) :
 	    drm.hasPrimary ? makedev(drm.primaryMajor, drm.primaryMinor) : 0;
 }
@@ -1588,7 +1592,7 @@ physical_find(uint64_t device, bool any)
 		VkPhysicalDeviceProperties is;
 		VkExtensionProperties *more;
 		uint32_t count;
-		uint64_t number;
+		uint64_t number, other;
 		int points;
 
 		vkGetPhysicalDeviceProperties(all[i], &is);
@@ -1598,12 +1602,12 @@ physical_find(uint64_t device, bool any)
 			continue;
 		more = extensions_of(all[i], &count);
 		number = number_of(all[i], has(more, count,
-		    VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME));
+		    VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME), &other);
 		points = is.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 1 :
 		    is.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 4 :
 		    is.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ?
 		    3 : 2;
-		if (device != 0 && number == device)
+		if (device != 0 && (number == device || other == device))
 			points += 10;
 		if (points > best) {
 			best = points;

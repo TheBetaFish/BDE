@@ -2,6 +2,7 @@
 /* The real screen on bryairBSD: the console's framebuffer, and the mice and
  * keyboards that the kernel offers as /dev/input/event*. */
 #include "desk.h"
+#include "kms.h"
 #include "session.h"
 
 #ifdef __FreeBSD__
@@ -38,6 +39,7 @@ static size_t fb_size;
 static unsigned fb_stride;
 static int shift_red = 16, shift_green = 8, shift_blue;
 static bool visible = true;
+static bool on_card;		/* the screen is a graphics card's: see kms.h */
 static volatile sig_atomic_t switch_away, switch_back, ended;
 
 /* While Alt is held for switching to another console and back, the console has
@@ -130,6 +132,8 @@ console_restore(void)
 	if (!changed)
 		return;
 	changed = false;
+	if (on_card)
+		kms_stop(session_goes_on());
 	if (!session_goes_on())
 		ioctl(tty, KDSETMODE, KD_TEXT);
 	ioctl(tty, KDSKBMODE, K_XLATE);
@@ -282,10 +286,12 @@ console_fds(struct pollfd *fds, int room)
 {
 	int i;
 
-	for (i = 0; i < ndevices && i < room - 1; i++)
+	for (i = 0; i < ndevices && i < room - 2; i++)
 		fds[i] = (struct pollfd){ devices[i].fd, POLLIN, 0 };
-	fds[i] = (struct pollfd){ tty, POLLIN, 0 };
-	return i + 1;
+	fds[i++] = (struct pollfd){ tty, POLLIN, 0 };
+	if (on_card)
+		fds[i++] = (struct pollfd){ kms_fd(), POLLIN, 0 };
+	return i;
 }
 
 static void
@@ -298,6 +304,10 @@ console_dispatch(struct pollfd *fds, int n)
 	if (switch_away) {
 		switch_away = 0;
 		visible = false;
+		if (on_card) {
+			kms_away();
+			session_screen_ours(false);
+		}
 		input_lost();
 		ioctl(tty, KDSKBMODE, K_XLATE);
 		keyboard_taken = false;
@@ -306,6 +316,10 @@ console_dispatch(struct pollfd *fds, int n)
 	if (switch_back) {
 		switch_back = 0;
 		ioctl(tty, VT_RELDISP, VT_ACKACQ);
+		if (on_card) {
+			session_screen_ours(true);
+			kms_back();
+		}
 		visible = true;
 		keyboard_at = now_ms() + 50;
 		redraw_at = now_ms() + 100;
@@ -320,6 +334,8 @@ console_dispatch(struct pollfd *fds, int n)
 		ioctl(tty, KDSKBMODE, K_CODE);
 		keyboard_taken = true;
 	}
+	if (on_card && (fds[--n].revents != 0 || kms_timeout() == 0))
+		kms_events();
 	/* The console gets every key as well. Nobody is to see those. */
 	if (fds[n - 1].revents != 0)
 		tcflush(tty, TCIFLUSH);
@@ -337,13 +353,14 @@ console_dispatch(struct pollfd *fds, int n)
 static int
 console_timeout(void)
 {
-	return (visible && !keyboard_taken) || redraw_at != 0 ? 20 : -1;
+	return (visible && !keyboard_taken) || redraw_at != 0 ? 20 :
+	    on_card ? kms_timeout() : -1;
 }
 
 static bool
 console_ready(void)
 {
-	return visible;
+	return visible && (!on_card || kms_ready());
 }
 
 static void
@@ -462,26 +479,15 @@ console_find(bool keep)
 	ioctl(tty, VT_WAITACTIVE, number);
 }
 
-bool
-output_console(void)
+/* The screen as the kernel's console shows it, which is slow, but there's nothing
+ * faster without a driver for the graphics card. */
+static void
+framebuffer_open(int *w, int *h)
 {
-	static const int crashes[] = { SIGSEGV, SIGBUS, SIGILL, SIGABRT,
-	    SIGFPE };
-	struct vt_mode mode = { .mode = VT_PROCESS, .relsig = SIGUSR1,
-	    .acqsig = SIGUSR2 };
-	struct sigaction sa = { .sa_handler = on_signal };
+	long page = sysconf(_SC_PAGESIZE);
 	struct fb_rgboffs offs;
 	struct fbtype type;
-	struct termios raw;
-	long page = sysconf(_SC_PAGESIZE);
-	bool keep = logo_there();
-	size_t i;
-	int was;
 
-	console_find(keep);
-	/* The login screen and the desktop leave their picture there. */
-	if (!keep && session_goes_on() && ioctl(tty, KDGETMODE, &was) == 0)
-		keep = was == KD_GRAPHICS;
 	if (ioctl(tty, FBIOGTYPE, &type) < 0 ||
 	    ioctl(tty, FBIO_GETLINEWIDTH, &fb_stride) < 0)
 		die("this console can't show pictures. Start the computer "
@@ -500,6 +506,27 @@ output_console(void)
 	fb = mmap(NULL, fb_size, PROT_READ | PROT_WRITE, MAP_SHARED, tty, 0);
 	if (fb == MAP_FAILED)
 		die("can't reach the screen: %s", strerror(errno));
+	*w = type.fb_width;
+	*h = type.fb_height;
+}
+
+bool
+output_console(void)
+{
+	static const int crashes[] = { SIGSEGV, SIGBUS, SIGILL, SIGABRT,
+	    SIGFPE };
+	struct vt_mode mode = { .mode = VT_PROCESS, .relsig = SIGUSR1,
+	    .acqsig = SIGUSR2 };
+	struct sigaction sa = { .sa_handler = on_signal };
+	struct termios raw;
+	bool keep = logo_there();
+	size_t i;
+	int was, w, h, screen;
+
+	console_find(keep);
+	/* The login screen and the desktop leave their picture there. */
+	if (!keep && session_goes_on() && ioctl(tty, KDGETMODE, &was) == 0)
+		keep = was == KD_GRAPHICS;
 	device_scan();
 	if (ndevices == 0)
 		die("can't read any mouse or keyboard in /dev/input. "
@@ -521,12 +548,22 @@ output_console(void)
 	log_begin();
 	redraw_at = now_ms() + 100;
 
-	output = (struct output){ .name = "console", .w = type.fb_width,
-	    .h = type.fb_height, .real = true, .ready = console_ready,
-	    .present = console_present, .fds = console_fds,
-	    .dispatch = console_dispatch, .timeout = console_timeout,
-	    .close = console_close };
-	if (keep)
+	output = (struct output){ .name = "console", .real = true,
+	    .ready = console_ready, .present = console_present,
+	    .fds = console_fds, .dispatch = console_dispatch,
+	    .timeout = console_timeout, .close = console_close };
+	/* BDE_SCREEN=console is for when a driver doesn't do what it should. */
+	screen = getenv("BDE_SCREEN") != NULL && strcmp(getenv("BDE_SCREEN"),
+	    "console") == 0 ? -1 : session_screen();
+	on_card = screen >= 0 && kms_start(screen, &w, &h);
+	if (on_card) {
+		output.present = kms_present;
+		output.card = kms_buffers;
+	} else
+		framebuffer_open(&w, &h);
+	output.w = w;
+	output.h = h;
+	if (keep && !on_card)
 		output.before = console_look(output.w, output.h);
 	return true;
 }

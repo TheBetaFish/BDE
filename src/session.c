@@ -11,10 +11,12 @@
 #include <unistd.h>
 
 #include "desk.h"
+#include "kms.h"
 #include "session.h"
 
 enum what { ASK_WHO, ASK_DEVICE, ASK_POWER, ASK_RESTART, ASK_CHECK,
-	ASK_PASSWORD, ASK_ADD, ASK_NET };
+	ASK_PASSWORD, ASK_ADD, ASK_NET, ASK_SCREEN, ASK_DRIVER,
+	ASK_SCREEN_OURS };
 
 struct ask {
 	enum what what;
@@ -29,9 +31,11 @@ struct answer {
 	struct account account;
 	char wrong[160];
 	struct net_state net;
+	struct driver_state driver;
 };
 
 static int link_fd = -1;
+static int screen_card = -1;	/* root's own, to hand on */
 static bool pretending;
 static bool managed;		/* this is root's side, or the login screen */
 static struct account who;
@@ -189,6 +193,33 @@ session_device(int number)
 	return fd;
 }
 
+int
+session_screen(void)
+{
+	struct ask a = { .what = ASK_SCREEN };
+	struct answer back;
+	int fd = -1;
+
+	if (link_fd >= 0)
+		ask(&a, &back, &fd);
+	else if (managed)
+		fd = screen_card < 0 ? -1 : fcntl(screen_card,
+		    F_DUPFD_CLOEXEC, 3);
+	else
+		fd = kms_find();
+	return fd;
+}
+
+void
+session_screen_ours(bool ours)
+{
+	struct ask a = { .what = ASK_SCREEN_OURS, .number = ours };
+	struct answer back;
+
+	if (link_fd >= 0)
+		ask(&a, &back, NULL);
+}
+
 void
 session_power(bool restart)
 {
@@ -218,6 +249,24 @@ session_net(struct net_ask *net_ask, struct net_state *state)
 	if (good)
 		*state = back.net;
 	return good;
+}
+
+bool
+session_driver(bool get, struct driver_state *s)
+{
+	struct ask a = { .what = ASK_DRIVER, .number = get };
+	struct answer back;
+
+	if (link_fd >= 0) {
+		if (!ask(&a, &back, NULL))
+			return false;
+		*s = back.driver;
+		return true;
+	}
+	if (!output.real || geteuid() != 0)
+		return false;
+	driver_serve(get, s);
+	return true;
 }
 
 static const char *
@@ -344,6 +393,24 @@ answer(int fd, const struct answer *a, int device)
 }
 
 /* Nobody who still has it open can read it after this. */
+/* Each one that draws opens the graphics card anew, so that nothing of one user's
+ * is left for the next. The picture stays on the screen for as long as the last
+ * one is open, and that's until the one after. */
+static void
+screen_next(void)
+{
+	static int last = -1;
+
+	if (last >= 0)
+		close(last);
+	last = screen_card;
+	screen_card = kms_find();
+	if (last >= 0)
+		kms_take(last);
+	if (screen_card >= 0)
+		kms_give(screen_card);
+}
+
 static void
 device_take(int number)
 {
@@ -392,8 +459,22 @@ serve_one(int fd, const struct account *user, struct ask *a)
 	case ASK_ADD:
 		wrong = account_do(user->name, a);
 		break;
+	case ASK_SCREEN:
+		screen_next();
+		device = screen_card;
+		if (device < 0)
+			wrong = "There is no graphics card with a driver.";
+		break;
+	case ASK_SCREEN_OURS:
+		if (screen_card >= 0)
+			(a->number ? kms_give : kms_take)(screen_card);
+		break;
 	case ASK_NET:
 		net_serve(&a->net, &back.net);
+		break;
+	case ASK_DRIVER:
+		driver_serve(a->number == 1 && account_manages(user->name),
+		    &back.driver);
 		break;
 	default:
 		wrong = "That isn't known here.";
@@ -533,6 +614,7 @@ session_run(const char *program, const char *name)
 	struct account user = { .name = "" };
 	struct timeval soon = { .tv_sec = 1 };
 	int pair[2], i, status;
+	time_t began = time(NULL);
 	struct ask a;
 	ssize_t n;
 	pid_t pid;
@@ -567,6 +649,10 @@ session_run(const char *program, const char *name)
 				break;
 			if (waitpid(pid, &status, WNOHANG) == pid)
 				break;
+			if (began != 0 && time(NULL) - began >= 20) {
+				driver_worked();
+				began = 0;
+			}
 		}
 		if (ended) {
 			kill(pid, SIGTERM);
@@ -645,6 +731,7 @@ session_manage(const char *program, const char *(*login)(void))
 	ioctl(0, VT_WAITACTIVE, number);
 	while (!ended) {
 		tty_give(0, 0);
+		screen_next();
 		if (!login_run(login, name, sizeof(name))) {
 			status = ended ? 0 : 1;
 			break;

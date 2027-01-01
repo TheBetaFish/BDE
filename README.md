@@ -188,8 +188,6 @@ keys that are meant for it. It is disconnected when it breaks the rules.
 
 ## What's missing
 
-- the graphics card on bryairBSD, which needs a driver for it first, and then a
-  way to the screen that doesn't go through the console
 - programs made for X11
 - keyboard layouts other than US, and typing accents (they can be pasted)
 - touchpads that report fingers, more than one screen, changing the resolution
@@ -206,7 +204,15 @@ the changed parts of it are sent to the card. Putting it all together, with
 shadows, animations and the turning planet, is the card's work. On another
 Wayland desktop the finished picture stays on the card, too, if both can use the
 same kind of memory. If the card stops working, the processor goes on from
-there. `src/gpu.c` has all of it, and `src/vk.h` what it needs of Vulkan, from
+there.
+
+Without another desktop around it, as on bryairBSD, `src/kms.c` shows the picture
+with the card's own driver (`/dev/dri`): it hands over the card's memory itself, or
+a copy if the driver can't show that, and changes pictures between two frames.
+Where there's no driver for the card, the console shows it. `BDE_SCREEN=console` in
+the environment always does that. Settings, Look gets the driver on bryairBSD.
+
+`src/gpu.c` has the drawing, and `src/vk.h` what it needs of Vulkan, from
 bryairBSD's own headers. `src/shaders/make.sh` makes `src/shaders.h` from the
 small programs that run on the card; building BDE doesn't need that.
 
@@ -271,6 +277,8 @@ costs something: about 6% of one core on a screen of 1280x800, 16% on 1920x1080 
 | `src/session.c`, `src/accounts.c` | the part that's root, and the accounts |
 | `src/net.c`, `src/key.c`, `src/sound.c`, `src/status.c` | Wi-Fi, sound, and their signs in the bar |
 | `src/console.c` | screen, mouse and keyboard on bryairBSD |
+| `src/kms.c` | the screen with the graphics card's driver |
+| `src/driver.c` | getting that driver |
 | `src/wayland.c` | a window on another desktop |
 | `src/script.c` | no screen: a script does the clicking, for tests |
 

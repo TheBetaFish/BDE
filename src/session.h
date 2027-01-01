@@ -8,6 +8,7 @@
 #define SESSION_H
 
 #include "accounts.h"
+#include "driver.h"
 #include "net.h"
 
 /* From the desktop's side */
@@ -18,9 +19,15 @@ bool session_here(void);
 bool session_goes_on(void);
 const struct account *session_who(void);
 int session_device(int number);		/* /dev/input/eventN, or -1 */
+int session_screen(void);		/* for kms_start, or -1 */
+/* Only root may give the card's screen to the text console, or take it back. */
+void session_screen_ours(bool ours);
 void session_power(bool restart);
 /* What root does about networks. False if there is nobody to ask. */
 bool session_net(struct net_ask *a, struct net_state *s);
+/* The same about the graphics card's driver, which those who manage the
+ * computer can also get */
+bool session_driver(bool get, struct driver_state *s);
 /* Is this the user's password? After a wrong one, the next answer is slow. */
 bool session_check(const char *password);
 /* What went wrong with these, or NULL */
