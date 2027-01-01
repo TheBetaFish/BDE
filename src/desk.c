@@ -115,6 +115,52 @@ output_redraw(void)
 	damage((struct rect){ 0, 0, screen->w, screen->h });
 }
 
+/* ---- Several screens ---- */
+
+struct rect monitors[MONITORS];
+int nmonitors;
+
+struct rect
+monitor_main(void)
+{
+	return nmonitors > 0 ? monitors[0] : (struct rect){ 0, 0, screen->w,
+	    screen->h };
+}
+
+/* How far it is from a rectangle */
+static int
+away_from(struct rect r, int x, int y)
+{
+	int dx = x < r.x ? r.x - x : x >= r.x + r.w ? x - r.x - r.w + 1 : 0;
+	int dy = y < r.y ? r.y - y : y >= r.y + r.h ? y - r.y - r.h + 1 : 0;
+
+	return dx + dy;
+}
+
+struct rect
+monitor_at(int x, int y)
+{
+	struct rect best = monitor_main();
+	int i;
+
+	for (i = 1; i < nmonitors; i++)
+		if (away_from(monitors[i], x, y) < away_from(best, x, y))
+			best = monitors[i];
+	return best;
+}
+
+static struct rect
+monitor_of(const struct window *w)
+{
+	return monitor_at(w->at.x + w->at.w / 2, w->at.y + w->at.h / 2);
+}
+
+static struct rect
+area_of(const struct window *w)
+{
+	return work_area_on(monitor_of(w));
+}
+
 static void compose(struct rect r);
 static void card_change(bool on);
 
@@ -369,7 +415,8 @@ struct window *
 window_full_now(void)
 {
 	return focused != NULL && focused->full && !focused->minimized &&
-	    !focused->dying ? focused : NULL;
+	    !focused->dying && focused->at.x == monitor_main().x ? focused :
+	    NULL;
 }
 
 static void
@@ -622,7 +669,7 @@ window_snap(struct window *w, struct rect to)
 			w->restore = w->at;
 		w->maximized = true;
 	}
-	w->whole = to.w == work_area().w;
+	w->whole = to.w == area_of(w).w;
 	w->frame_dirty = true;
 	window_place(w, to);
 	if (!w->minimized)
@@ -633,10 +680,13 @@ void
 window_center(struct window *w)
 {
 	struct window *list[MAXWINDOWS];
-	struct rect area = work_area(), at = w->at, on = area;
+	struct rect area = work_area_on(monitor_at((int)mouse_x,
+	    (int)mouse_y)), at = w->at, on = area;
 
-	if (last_used(list) > 1 && list[0] == w && !list[1]->minimized)
+	if (last_used(list) > 1 && list[0] == w && !list[1]->minimized) {
+		area = area_of(list[1]);
 		on = list[1]->at;
+	}
 	at.x = on.x + (on.w - at.w) / 2;
 	at.y = on.y + (on.h - at.h) * 2 / 5;
 	if (at.x + at.w > area.x + area.w)
@@ -654,7 +704,7 @@ window_center(struct window *w)
 void
 window_fit(struct window *w, int width, int height)
 {
-	struct rect area = work_area(), from = w->motion.length > 0 ?
+	struct rect area = area_of(w), from = w->motion.length > 0 ?
 	    w->motion.at : w->at, to = { 0, w->at.y, width + 2 * side(w),
 	    height + head(w) + side(w) };
 
@@ -702,8 +752,8 @@ window_full(struct window *w, bool on)
 	damage_window(w);
 	w->full = on;
 	w->frame_dirty = true;
-	window_place(w, on ? (struct rect){ 0, 0, screen->w, screen->h } :
-	    w->maximized && w->whole ? work_area() : w->before);
+	window_place(w, on ? monitor_of(w) : w->maximized && w->whole ?
+	    area_of(w) : w->before);
 	if (!w->minimized)
 		motion_begin(&w->motion, from, w->at, 255, 255, 200);
 	bar_changed();
@@ -731,19 +781,18 @@ window_bare(struct window *w, bool on)
 }
 
 static struct rect
-half(bool right)
+half(struct rect r, bool right)
 {
-	struct rect r = work_area();
 	int w = r.w / 2;
 
-	return right ? (struct rect){ w, r.y, r.w - w, r.h } :
-	    (struct rect){ 0, r.y, w, r.h };
+	return right ? (struct rect){ r.x + w, r.y, r.w - w, r.h } :
+	    (struct rect){ r.x, r.y, w, r.h };
 }
 
 static struct rect
-quarter(bool right, bool low)
+quarter(struct rect area, bool right, bool low)
 {
-	struct rect r = half(right);
+	struct rect r = half(area, right);
 	int h = r.h / 2;
 
 	return low ? (struct rect){ r.x, r.y + h, r.w, r.h - h } :
@@ -753,20 +802,21 @@ quarter(bool right, bool low)
 void
 window_half(struct window *w, bool right)
 {
-	window_snap(w, half(right));
+	window_snap(w, half(area_of(w), right));
 }
 
 void
 window_toggle_max(struct window *w)
 {
-	window_snap(w, w->maximized ? (struct rect){ 0 } : work_area());
+	window_snap(w, w->maximized ? (struct rect){ 0 } : area_of(w));
 }
 
 struct window *
 window_new(const struct app *app, void *data, const char *title, int width,
     int height)
 {
-	struct rect area = work_area();
+	struct rect area = work_area_on(monitor_at((int)mouse_x,
+	    (int)mouse_y));
 	struct window *w;
 	static int step;
 
@@ -795,6 +845,7 @@ window_new(const struct app *app, void *data, const char *title, int width,
 	if (w->at.y + w->at.h > area.h)
 		w->at.y = area.h - w->at.h;
 	w->at.x = w->at.x < 0 ? 0 : w->at.x;
+	w->at.x += area.x;
 	w->at.y = (w->at.y < 0 ? 0 : w->at.y) + area.y;
 	w->dirty = w->frame_dirty = true;
 	tasks[nwindows] = w;
@@ -1753,12 +1804,16 @@ snap_to(struct rect to)
 static void
 drag_to(int x, int y)
 {
-	struct rect r = drag_from, area = work_area(), to = { 0 };
+	struct rect r = drag_from, m = monitor_at(x, y), area =
+	    work_area_on(m), to = { 0 };
 	struct window *w = drag;
 
 	if (drag_hit == HIT_TITLE) {
-		int near = screen->h / 6;
-		bool left = x <= 0, right = x >= screen->w - 1;
+		int near = m.h / 6;
+		/* Not where the next screen begins */
+		bool left = x <= m.x && away_from(monitor_at(m.x - 1, y), m.x -
+		    1, y) > 0, right = x >= m.x + m.w - 1 && away_from(
+		    monitor_at(m.x + m.w, y), m.x + m.w, y) > 0;
 
 		if (!drag_moved && abs(x - down_x) + abs(y - down_y) < 5)
 			return;
@@ -1782,12 +1837,12 @@ drag_to(int x, int y)
 		window_place(w, r);
 		if (!w->fixed) {
 			if ((left || right) && y < near)
-				to = quarter(right, false);
-			else if ((left || right) && y > screen->h - near)
-				to = quarter(right, true);
+				to = quarter(area, right, false);
+			else if ((left || right) && y > m.y + m.h - near)
+				to = quarter(area, right, true);
 			else if (left || right)
-				to = half(right);
-			else if (y <= 0)
+				to = half(area, right);
+			else if (y <= m.y)
 				to = area;
 		}
 		snap_to(to);
@@ -1817,8 +1872,11 @@ input_at(float x, float y)
 {
 	int ox = (int)mouse_x, oy = (int)mouse_y;
 
-	x = x < 0 ? 0 : x > screen->w - 1 ? screen->w - 1 : x;
-	y = y < 0 ? 0 : y > screen->h - 1 ? screen->h - 1 : y;
+	struct rect m = monitor_at((int)floorf(x), (int)floorf(y));
+
+	/* Beyond the edge of a screen there may be another. */
+	x = x < m.x ? m.x : x > m.x + m.w - 1 ? m.x + m.w - 1 : x;
+	y = y < m.y ? m.y : y > m.y + m.h - 1 ? m.y + m.h - 1 : y;
 	if ((int)x == ox && (int)y == oy) {
 		mouse_x = x;
 		mouse_y = y;
@@ -2153,7 +2211,7 @@ shortcut(const struct key *k)
 		break;
 	case K_UP:
 		if (w != NULL)
-			window_snap(w, work_area());
+			window_snap(w, area_of(w));
 		break;
 	case K_DOWN:
 		if (w != NULL && w->full)
@@ -2424,31 +2482,31 @@ desk_lock(void)
 static void
 windows_fit(void)
 {
-	struct rect area = work_area();
 	int i;
 
 	for (i = 0; i < nwindows; i++) {
 		struct window *win = stack[i];
-		struct rect r = win->at;
+		struct rect r = win->at, area = area_of(win);
 
 		if (win->full) {
-			window_place(win, (struct rect){ 0, 0, screen->w,
-			    screen->h });
+			window_place(win, monitor_of(win));
 			continue;
 		}
 		if (win->maximized) {
-			bool right = r.x > 0, low = r.y > area.y + 60;
+			bool right = r.x > area.x, low = r.y > area.y + 60;
 
 			if (win->whole)
 				window_place(win, area);
 			else if (r.h < area.h * 3 / 4)
-				window_place(win, quarter(right, low));
+				window_place(win, quarter(area, right, low));
 			else
-				window_place(win, half(right));
+				window_place(win, half(area, right));
 			continue;
 		}
-		if (r.x > area.w - 60)
-			r.x = area.w - 60;
+		if (r.x > area.x + area.w - 60)
+			r.x = area.x + area.w - 60;
+		if (r.x + r.w < area.x + 60)
+			r.x = area.x;
 		if (r.y > area.y + area.h - TITLE)
 			r.y = area.y + area.h - TITLE;
 		if (r.y < area.y)
@@ -2460,8 +2518,15 @@ windows_fit(void)
 void
 output_resized(int w, int h)
 {
-	if (screen != NULL && screen->w == w && screen->h == h)
+	static struct rect before[MONITORS];
+	static int nbefore;
+	bool same = nbefore == nmonitors && memcmp(before, monitors,
+	    sizeof(before)) == 0;
+
+	if (screen != NULL && screen->w == w && screen->h == h && same)
 		return;
+	memcpy(before, monitors, sizeof(before));
+	nbefore = nmonitors;
 	screen_new(w, h);
 	if (wallpaper == NULL) {
 		wallpaper = output.before;
@@ -2472,10 +2537,7 @@ output_resized(int w, int h)
 	windows_fit();
 	gate_resized();
 	serve_resized();
-	if (mouse_x > w - 1)
-		mouse_x = w - 1;
-	if (mouse_y > h - 1)
-		mouse_y = h - 1;
+	input_at(mouse_x, mouse_y);
 	wall_change();
 	output_redraw();
 }
@@ -2505,6 +2567,8 @@ desk_settings(void)
 		shell_resized();
 		windows_fit();
 	}
+	if (strcmp(a->screens, b->screens) != 0 && output.arrange != NULL)
+		output.arrange();
 	if (strcmp(a->keyboard, b->keyboard) != 0 || strcmp(a->keyboard2,
 	    b->keyboard2) != 0) {
 		keys_layouts(b->keyboard, b->keyboard2);
@@ -2594,6 +2658,7 @@ desk_run(void)
 {
 	struct pollfd fds[MAXWINDOWS + MAXCLIENTS + SERVE_FDS + 66];
 	struct window *of[MAXWINDOWS + MAXCLIENTS + SERVE_FDS + 66];
+	struct rect middle;
 	int i;
 
 	applied = settings;
@@ -2608,7 +2673,9 @@ desk_run(void)
 		serve_start();
 	}
 	output_resized(output.w, output.h);
-	input_at(output.w / 2.0f, output.h / 2.0f);
+	middle = monitor_main();
+	input_at((float)middle.x + (float)middle.w / 2.0f, (float)middle.y +
+	    (float)middle.h / 2.0f);
 
 	while (!quitting) {
 		int nout, n, wait = 1000, t, wall_at = -1, their, theirs, served;

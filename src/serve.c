@@ -831,9 +831,12 @@ source_free(struct object *o)
 static void
 output_tell(struct object *o)
 {
-	event(o, 0, "iiiiissi", 0, 0, output.w * 265 / 1000, output.h * 265 /
-	    1000, 0, "bryairBSD", output.name, 0);
-	event(o, 1, "uiii", 3, output.w, output.h, 60000);
+	struct rect m = monitor_main();
+
+	/* Programs only hear about the main one. */
+	event(o, 0, "iiiiissi", m.x, m.y, m.w * 265 / 1000, m.h * 265 / 1000,
+	    0, "bryairBSD", output.name, 0);
+	event(o, 1, "uiii", 3, m.w, m.h, 60000);
 	if (o->version >= 4) {
 		event(o, 4, "s", "BDE-1");
 		event(o, 5, "s", "The screen");

@@ -559,6 +559,8 @@ output_console(void)
 	if (on_card) {
 		output.present = kms_present;
 		output.card = kms_buffers;
+		output.arrange = kms_arrange;
+		output.look = kms_look;
 	} else
 		framebuffer_open(&w, &h);
 	output.w = w;

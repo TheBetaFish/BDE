@@ -20,6 +20,7 @@ struct settings {
 	int bar_top, bar_size, bar_look, bar_center, bar_names, pins;
 	int clock_24, clock_seconds, clock_date;
 	int mouse_speed, scroll_speed, natural, left_handed;
+	char screens[1024];		/* how they are set up: see kms.h */
 	int disks_open;			/* USB sticks, by themselves */
 	int repeat_delay, repeat_rate;
 	int term_size, term_colors, term_cursor;

@@ -158,7 +158,13 @@ void window_minimize(struct window *w);
 void window_toggle_max(struct window *w);
 void window_menu(struct window *w);
 struct rect window_area(struct window *w);	/* the app's, on the screen */
-struct rect work_area(void);
+struct rect work_area(void);		/* of the main screen */
+struct rect work_area_on(struct rect monitor);
+
+/* There can be several screens next to each other. All of them show parts of one
+ * big picture. */
+struct rect monitor_main(void);
+struct rect monitor_at(int x, int y);	/* or the nearest one */
 void windows_redraw(void);		/* all of them, frames too */
 /* Its app draws on the screen by itself now. */
 bool window_lives(const struct window *w);
@@ -229,7 +235,7 @@ void calculator_open(void);
 void monitor_open(void);
 void mines_open(void);
 enum { PAGE_BACKGROUND, PAGE_LOOK, PAGE_WINDOWS, PAGE_BAR, PAGE_SOUND,
-	PAGE_NETWORK, PAGE_INPUT, PAGE_TIME, PAGE_TERMINAL, PAGE_ACCOUNTS };
+	PAGE_NETWORK, PAGE_INPUT, PAGE_SCREENS, PAGE_TIME, PAGE_TERMINAL, PAGE_ACCOUNTS };
 
 /* Dialogs. The id is passed on, so that nothing refers to a closed window. */
 void ask_open(const char *question, const char *button, void (*yes)(void));
@@ -269,11 +275,19 @@ struct output {
 	bool far;
 	uint64_t device;	/* the card that's best for that, or 0 */
 	void (*card)(void);	/* a card can be used now, or not any more */
+	void (*arrange)(void);	/* set the screens up as the settings say */
+	bool (*look)(void);	/* was a screen plugged in, or out? */
 	int interval;		/* the least time between pictures, in ms */
 	bool check;		/* that nothing was left out, for tests */
 	struct surface *before;	/* what the screen showed, to begin with, or
 				 * NULL if that has nothing to do with this */
 };
+
+/* The screens that are in use, with the main one first. Without any, there's one
+ * with all of the picture. */
+enum { MONITORS = 8 };
+extern struct rect monitors[MONITORS];
+extern int nmonitors;
 
 extern struct output output;
 bool output_console(void);
@@ -290,7 +304,7 @@ void input_key(int code, bool down);
 unsigned input_mods(bool *caps);
 void keys_switch(void);		/* to the other keyboard layout */
 void input_lost(void);		/* no keys and buttons are held any more */
-void output_resized(int w, int h);
+void output_resized(int w, int h);	/* or the monitors have changed */
 void output_redraw(void);
 const char *card_name(void);	/* the graphics card that draws, or NULL */
 const struct surface *output_picture(void);

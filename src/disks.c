@@ -308,10 +308,18 @@ compare(struct disk *was, int nwas)
 		;
 	if (i == ndisks)
 		shown[0] = '\0';
-	for (i = 0; i < nwas; i++)
-		if (was[i].leaving && same_part(disks, ndisks, was[i].part) ==
-		    NULL)
+	for (i = 0; i < nwas; i++) {
+		if (same_part(disks, ndisks, was[i].part) != NULL)
+			continue;
+		if (was[i].leaving)
 			toast("You can take %s out now", disk_name(&was[i]));
+		else if (is_open(&was[i])) {
+			files_leave(was[i].where);
+			if (disk_can_eject(&was[i]))
+				toast("%s is gone. Eject it first, so that "
+				    "nothing gets lost.", disk_name(&was[i]));
+		}
+	}
 }
 
 bool

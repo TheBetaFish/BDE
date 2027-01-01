@@ -279,7 +279,7 @@ plate_width(void)
 {
 	int w = live ? install_width() + 2 * SIDES : PLATE_W;
 
-	return w > screen->w ? screen->w : w;
+	return w > monitor_main().w ? monitor_main().w : w;
 }
 
 /* ---- Pages with a list ---- */
@@ -468,22 +468,23 @@ part_place(int which, struct rect at)
 static void
 plate_fit(void)
 {
-	int high, low = parts[TIME].at.y + parts[TIME].at.h + 10, y, i;
+	struct rect m = monitor_main();
+	int high, low = parts[TIME].at.y - m.y + parts[TIME].at.h + 10, y, i;
 	bool was[PARTS];
 
 	for (i = 0; i < PARTS; i++)
 		was[i] = hidden(i);
 	bare = false;
 	plate_do(NULL, NULL, &high);
-	if (high > screen->h) {
+	if (high > m.h) {
 		bare = true;
 		plate_do(NULL, NULL, &high);
 	}
-	y = (screen->h - high) * 45 / 100;
-	if (y < low && screen->h - high > low + 10)
+	y = (m.h - high) * 45 / 100;
+	if (y < low && m.h - high > low + 10)
 		y = low;
-	part_place(PLATE, (struct rect){ (screen->w - plate_width()) / 2, y <
-	    0 ? 0 : y, plate_width(), high });
+	part_place(PLATE, (struct rect){ m.x + (m.w - plate_width()) / 2,
+	    m.y + (y < 0 ? 0 : y), plate_width(), high });
 	for (i = 0; i < PARTS; i++)
 		if (hidden(i) != was[i])
 			damage(grown(parts[i].at, SHADOW));
@@ -492,13 +493,15 @@ plate_fit(void)
 void
 gate_resized(void)
 {
+	struct rect m = monitor_main();
+
 	if (shut == GATE_OPEN)
 		return;
-	part_place(TIME, (struct rect){ (screen->w - TIME_W) / 2, 24, TIME_W,
-	    TIME_H });
+	part_place(TIME, (struct rect){ m.x + (m.w - TIME_W) / 2, m.y + 24,
+	    TIME_W, TIME_H });
 	if (shut == GATE_LOGIN)
-		part_place(POWERS, (struct rect){ screen->w - POWERS_W - 16,
-		    screen->h - POWERS_H - 16, POWERS_W, POWERS_H });
+		part_place(POWERS, (struct rect){ m.x + m.w - POWERS_W - 16,
+		    m.y + m.h - POWERS_H - 16, POWERS_W, POWERS_H });
 	plate_fit();
 }
 

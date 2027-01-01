@@ -20,6 +20,7 @@
 #include "install.h"
 #include "keys.h"
 #include "kms.h"
+#include "screens.h"
 
 static FILE *script;
 static int64_t next;
@@ -66,6 +67,39 @@ static void
 card_close(void)
 {
 	kms_stop(false);
+}
+
+static void
+screens_arranged(void)
+{
+	int w, h;
+
+	screens_choose(&w, &h);
+	output_resized(w, h);
+}
+
+/* Several screens that are made up: "1280x800/1024x768,800x600" are two, and the
+ * first of them can have two sizes. */
+static void
+screens_pretend(const char *all)
+{
+	struct screen_mode m = { .hz = 60 };
+	struct screen_info *s = &screens[0];
+	int used;
+
+	for (nscreens = 1; sscanf(all, "%dx%d%n", &m.w, &m.h, &used) == 2;
+	    all++) {
+		s->modes[s->nmodes++] = m;
+		snprintf(s->key, sizeof(s->key), "HDMI %d, Test", nscreens);
+		snprintf(s->name, sizeof(s->name), "Test %d", nscreens);
+		all += used;
+		if (*all == ',' && nscreens < MONITORS)
+			s = &screens[nscreens++];
+		if (*all == '\0')
+			break;
+	}
+	output.arrange = screens_arranged;
+	screens_choose(&output.w, &output.h);
 }
 
 static void
@@ -279,6 +313,8 @@ output_test(const char *path, int w, int h)
 	output = (struct output){ .name = "script", .w = w, .h = h,
 	    .ready = ready, .present = present, .fds = no_fds,
 	    .dispatch = dispatch, .timeout = timeout, .close = nothing };
+	if (getenv("BDE_MONITORS") != NULL)
+		screens_pretend(getenv("BDE_MONITORS"));
 	/* On a graphics card's screen after all, to test that */
 	if (getenv("BDE_SCREEN") != NULL && strcmp(getenv("BDE_SCREEN"),
 	    "card") == 0) {
@@ -290,6 +326,8 @@ output_test(const char *path, int w, int h)
 		output.present = kms_present;
 		output.fds = card_fds;
 		output.card = kms_buffers;
+		output.arrange = kms_arrange;
+		output.look = kms_look;
 		output.close = card_close;
 	}
 	return true;

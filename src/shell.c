@@ -15,6 +15,7 @@
 #include "keys.h"
 #include "net.h"
 #include "programs.h"
+#include "screens.h"
 #include "session.h"
 #include "shell.h"
 #include "sound.h"
@@ -51,6 +52,7 @@ static void set_bar(void) { settings_open(PAGE_BAR); }
 static void set_sound(void) { settings_open(PAGE_SOUND); }
 static void set_network(void) { settings_open(PAGE_NETWORK); }
 static void set_input(void) { settings_open(PAGE_INPUT); }
+static void set_screens(void) { settings_open(PAGE_SCREENS); }
 static void set_time(void) { settings_open(PAGE_TIME); }
 static void set_terminal(void) { settings_open(PAGE_TERMINAL); }
 
@@ -92,6 +94,8 @@ static const struct program others[] = {
 	    "volume speakers headphones microphone audio" },
 	{ "Network Settings", ICON_NETWORK, set_network,
 	    "wi-fi wifi wireless internet cable" },
+	{ "Screen Settings", ICON_SCREENS, set_screens,
+	    "monitor display resolution pixels" },
 	{ "Date and Time Settings", ICON_CLOCK, set_time,
 	    "zone clock hour summer country city" },
 	{ "Mouse and Keyboard Settings", ICON_SETTINGS, set_input,
@@ -241,15 +245,48 @@ bar_size(void)
 struct rect
 bar_rect(void)
 {
-	return (struct rect){ 0, settings.bar_top ? 0 : screen->h - bar_size(),
-	    screen->w, bar_size() };
+	struct rect m = monitor_main();
+
+	return (struct rect){ m.x, settings.bar_top ? m.y : m.y + m.h -
+	    bar_size(), m.w, bar_size() };
+}
+
+/* What windows can have of a screen */
+struct rect
+work_area_on(struct rect m)
+{
+	struct rect b = bar_rect();
+
+	if (b.x != m.x || b.w != m.w)
+		return m;
+	m.y += settings.bar_top ? b.h : 0;
+	m.h -= b.h;
+	return m;
 }
 
 struct rect
 work_area(void)
 {
-	return (struct rect){ 0, settings.bar_top ? bar_size() : 0, screen->w,
-	    screen->h - bar_size() };
+	return work_area_on(monitor_main());
+}
+
+/* Something in a corner next to the clock, or in the middle near the bar */
+static struct rect
+near_clock(int w, int h)
+{
+	struct rect area = work_area();
+
+	return (struct rect){ area.x + area.w - w - 6, settings.bar_top ?
+	    area.y + 6 : area.y + area.h - h - 6, w, h };
+}
+
+static struct rect
+near_bar(int w, int h)
+{
+	struct rect area = work_area();
+
+	return (struct rect){ area.x + (area.w - w) / 2, settings.bar_top ?
+	    area.y + 24 : area.y + area.h - h - 24, w, h };
 }
 
 void
@@ -283,22 +320,22 @@ bar_layout(void)
 	int h = bar_size(), icon = h + 2, x = h + 18, n = 0, i, pins;
 	int clock = text_width(clock_text, bar_font(), TEXT_BOLD) + 24;
 	int room, each, most = settings.bar_names ? 176 : icon;
-	int sign = h >= 50 ? 38 : 32, signs = 0;
+	int wide = bar_rect().w, sign = h >= 50 ? 38 : 32, signs = 0;
 
 	signs = ((keys_layout(1) != NULL ? 1 : 0) + (net_here() ? 1 : 0) + (sound.here ? 1 : 0)) * sign;
 	clock += signs > 0 ? signs + 4 : 0;
 
 	slots[n++] = (struct slot){ PART_START, 0, { 0, 0, x, h } };
 	pins = programs_pinned(pinned, 24);
-	room = screen->w - x - clock - pins * icon - 16;
+	room = wide - x - clock - pins * icon - 16;
 	each = nwindows > 0 ? room / nwindows : most;
 	each = each > most ? most : each;
 	if (settings.bar_center) {
 		int all = pins * icon + nwindows * each + (pins > 0 &&
 		    nwindows > 0 ? 10 : 0);
 
-		i = (screen->w - all) / 2;
-		if (i > x && i + all < screen->w - clock)
+		i = (wide - all) / 2;
+		if (i > x && i + all < wide - clock)
 			x = i;
 	}
 	for (i = 0; i < pins; i++, x += icon)
@@ -309,7 +346,7 @@ bar_layout(void)
 	for (i = 0; i < nwindows; i++, x += each)
 		slots[n++] = (struct slot){ PART_TASK, i, { x + 2, 4, each - 4,
 		    h - 8 } };
-	x = screen->w - clock;
+	x = wide - clock;
 	if (keys_layout(1) != NULL) {
 		slots[n++] = (struct slot){ PART_KEYS, 0, { x, 0, sign, h } };
 		x += sign;
@@ -323,7 +360,7 @@ bar_layout(void)
 		x += sign;
 	}
 	x += signs > 0 ? 4 : 0;
-	slots[n++] = (struct slot){ PART_CLOCK, 0, { x, 0, screen->w - x,
+	slots[n++] = (struct slot){ PART_CLOCK, 0, { x, 0, wide - x,
 	    h } };
 	nslots = n;
 }
@@ -331,14 +368,15 @@ bar_layout(void)
 struct rect
 task_place(struct window *w)
 {
-	struct rect r = { screen->w / 2, 0, 60, bar_size() };
+	struct rect b = bar_rect(), r = { b.w / 2, 0, 60, b.h };
 	int i;
 
 	bar_layout();
 	for (i = 0; i < nslots; i++)
 		if (slots[i].part == PART_TASK && tasks[slots[i].index] == w)
 			r = slots[i].r;
-	r.y += bar_rect().y;
+	r.x += b.x;
+	r.y += b.y;
 	return r;
 }
 
@@ -349,7 +387,7 @@ bar_wallpaper(void)
 	surface_free(bar_back);
 	bar_back = NULL;
 	if (settings.bar_look == BAR_GLASS && wallpaper != NULL) {
-		bar_back = surface_new(screen->w, bar_size());
+		bar_back = surface_new(bar_rect().w, bar_size());
 		if (bar_back != NULL) {
 			blit_opaque(bar_back, wallpaper, bar_rect(), 0, 0);
 			blur(bar_back, 14);
@@ -364,7 +402,7 @@ shell_resized(void)
 	int h = bar_size() - 9;
 
 	surface_free(bar);
-	bar = surface_new(screen->w, bar_size());
+	bar = surface_new(bar_rect().w, bar_size());
 	surface_free(logo_small);
 	logo_small = surface_scaled(logo, h * 46 / 31, h);
 	if (bar == NULL || logo_small == NULL)
@@ -538,7 +576,7 @@ bar_paint(void)
 		}
 	}
 	bar_dirty = false;
-	damage_changes(bar, all, 0, bar_rect().y);
+	damage_changes(bar, all, bar_rect().x, bar_rect().y);
 }
 
 static void
@@ -574,7 +612,7 @@ bar_find(int x, int y)
 		/* The screen's edge is part of what's next to it. */
 		struct rect in = { slots[i].r.x, 0, slots[i].r.w, r.h };
 
-		if (rect_has(in, x, y - r.y))
+		if (rect_has(in, x - r.x, y - r.y))
 			return slots[i];
 	}
 	return (struct slot){ PART_REST, 0, { 0 } };
@@ -659,6 +697,7 @@ popup_open(const struct item *items, int n, void (*chosen)(unsigned, int),
     unsigned id)
 {
 	int i, w = 150, h = 10, x = point_x, y = point_y, icons = 0;
+	struct rect area = work_area(), m;
 
 	popup.n = n > POPUP_MOST ? POPUP_MOST : n;
 	for (i = 0; i < popup.n; i++) {
@@ -694,20 +733,20 @@ popup_open(const struct item *items, int n, void (*chosen)(unsigned, int),
 	popup.y = y;
 	popup.moved = false;
 	/* Keep it on the screen, and off the bar. */
-	if (x + w > screen->w - 4)
-		x = screen->w - 4 - w;
-	if (y + h > screen->h - 4)
+	m = monitor_at(x, y);
+	if (x + w > m.x + m.w - 4)
+		x = m.x + m.w - 4 - w;
+	if (y + h > m.y + m.h - 4)
 		y = y - h;
 	if (rect_has(bar_rect(), point_x, point_y))
-		y = settings.bar_top ? bar_size() + 4 : screen->h -
-		    bar_size() - h - 4;
+		y = settings.bar_top ? area.y + 4 : area.y + area.h - h - 4;
 	overlay_hide(MENU);
 	overlay_hide(CALENDAR);
 	overlay_hide(VOLUME);
 	overlay_hide(TIP);
 	overlays[POPUP].open = false;
-	overlay_show(POPUP, (struct rect){ x < 4 ? 4 : x, y < 4 ? 4 : y, w,
-	    h });
+	overlay_show(POPUP, (struct rect){ x < m.x + 4 ? m.x + 4 : x,
+	    y < m.y + 4 ? m.y + 4 : y, w, h });
 }
 
 static int
@@ -944,8 +983,8 @@ menu_toggle(void)
 	if (menu.rows > menu.n)
 		menu.rows = menu.n;
 	h = around + menu.rows * MENU_ROW;
-	overlay_show(MENU, (struct rect){ 6, settings.bar_top ? area.y + 6 :
-	    area.h - 6 - h, MENU_W, h });
+	overlay_show(MENU, (struct rect){ area.x + 6, settings.bar_top ?
+	    area.y + 6 : area.y + area.h - 6 - h, MENU_W, h });
 	bar_changed();
 }
 
@@ -1271,7 +1310,6 @@ calendar_move(int months)
 static void
 calendar_toggle(void)
 {
-	struct rect area = work_area();
 	time_t now = time(NULL);
 	struct tm tm;
 
@@ -1285,8 +1323,7 @@ calendar_toggle(void)
 	calendar.year = tm.tm_year;
 	calendar.month = tm.tm_mon;
 	calendar.over = 0;
-	overlay_show(CALENDAR, (struct rect){ screen->w - 296, settings.bar_top
-	    ? area.y + 6 : area.h - 270, 290, 264 });
+	overlay_show(CALENDAR, near_clock(290, 264));
 	bar_changed();
 }
 
@@ -1518,11 +1555,9 @@ volume_paint(struct surface *s)
 static void
 volume_show(void)
 {
-	struct rect area = work_area();
 	int h = volume_do(NULL, NULL);
 
-	overlay_show(VOLUME, (struct rect){ screen->w - VOLUME_W - 6,
-	    settings.bar_top ? area.y + 6 : area.h - h - 6, VOLUME_W, h });
+	overlay_show(VOLUME, near_clock(VOLUME_W, h));
 	bar_changed();
 }
 
@@ -1598,9 +1633,7 @@ volume_step(int by)
 		return;
 	}
 	level_until = now_ms() + 1400;
-	overlay_show(LEVEL, (struct rect){ (screen->w - 300) / 2,
-	    settings.bar_top ? bar_size() + 24 : screen->h - bar_size() - 84,
-	    300, 60 });
+	overlay_show(LEVEL, near_bar(300, 60));
 }
 
 void
@@ -1642,6 +1675,7 @@ void
 switcher_step(bool back)
 {
 	struct window *list[MAXWINDOWS];
+	struct rect m;
 	int i, n;
 
 	if (!overlays[SWITCHER].open) {
@@ -1655,8 +1689,9 @@ switcher_step(bool back)
 		/* The first one is in use already. */
 		switcher.at = 0;
 		n = 16 + switcher.n * 38;
-		overlay_show(SWITCHER, (struct rect){ screen->w / 2 - 190,
-		    (screen->h - n) / 2, 380, n });
+		m = monitor_main();
+		overlay_show(SWITCHER, (struct rect){ m.x + m.w / 2 - 190,
+		    m.y + (m.h - n) / 2, 380, n });
 	}
 	switcher.at = (switcher.at + (back ? switcher.n - 1 : 1)) % switcher.n;
 	overlay_dirty(SWITCHER);
@@ -1715,9 +1750,9 @@ tip_show(void)
 	r.w = text_width(tip_text, 13, 0) + 20;
 	r.w = r.w > 400 ? 400 : r.w;
 	r.x = over.r.x + (over.r.w - r.w) / 2;
-	r.x = r.x < 4 ? 4 : r.x + r.w > screen->w - 4 ? screen->w - 4 - r.w :
-	    r.x;
-	r.y = settings.bar_top ? b.h + 6 : b.y - 34;
+	r.x = r.x < 4 ? 4 : r.x + r.w > b.w - 4 ? b.w - 4 - r.w : r.x;
+	r.x += b.x;
+	r.y = settings.bar_top ? b.y + b.h + 6 : b.y - 34;
 	overlay_show(TIP, r);
 }
 
@@ -1743,10 +1778,8 @@ toast(const char *fmt, ...)
 	if (screen == NULL)
 		return;
 	w = text_width(toast_text, 14, 0) + 62;
-	w = w > screen->w - 40 ? screen->w - 40 : w;
-	overlay_show(TOAST, (struct rect){ (screen->w - w) / 2,
-	    settings.bar_top ? bar_size() + 24 : screen->h - bar_size() - 64,
-	    w, 40 });
+	w = w > bar_rect().w - 40 ? bar_rect().w - 40 : w;
+	overlay_show(TOAST, near_bar(w, 40));
 	toast_until = now_ms() + 3500;
 }
 
@@ -1819,6 +1852,10 @@ shell_timeout(int64_t now)
 		files_disks();
 	if (disks_wait() && wait > 200)
 		wait = 200;
+	if (output.look != NULL && output.look())
+		settings_dirty(PAGE_SCREENS);
+	if (screens_step(now))
+		settings_dirty(PAGE_SCREENS);
 	if (driver_step(now))
 		settings_dirty(PAGE_LOOK);
 	if (net_step(now)) {
@@ -1862,7 +1899,8 @@ shell_draw(struct surface *s)
 	int i;
 
 	if (window_full_now() == NULL)
-		blit_opaque(s, bar, (struct rect){ 0, 0, b.w, b.h }, 0, b.y);
+		blit_opaque(s, bar, (struct rect){ 0, 0, b.w, b.h }, b.x,
+		    b.y);
 	for (i = 0; i < OVERLAYS; i++) {
 		struct overlay *o = &overlays[i];
 		struct rect at = o->motion.at;

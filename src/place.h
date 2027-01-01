@@ -17,7 +17,8 @@ struct zone {
 	char more[112];			/* United States, Eastern */
 };
 
-enum place_what { PLACE_LOOK, PLACE_ZONE, PLACE_KEYBOARD, PLACE_CLOCK };
+enum place_what { PLACE_LOOK, PLACE_ZONE, PLACE_KEYBOARD, PLACE_CLOCK,
+	PLACE_SCREEN };
 
 struct place_ask {
 	enum place_what what;
@@ -27,6 +28,7 @@ struct place_ask {
 struct place_state {
 	char zone[ZONE_NAME];		/* "" is UTC */
 	char keyboard[KEYBOARD_NAME];	/* a layout's id */
+	char screen[16];		/* 1920x1080 at the next start, or "" */
 	bool local;		/* the computer's own clock isn't in UTC */
 	bool manages;		/* this user may change it */
 };

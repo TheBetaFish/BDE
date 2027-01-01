@@ -683,8 +683,8 @@ handle(struct client *c, const struct wire_head *head, struct reader *r)
 		if (c->name[0] == '\0')
 			snprintf(c->name, sizeof(c->name), "An app");
 		c->greeted = true;
-		SEND(c, WIRE_WELCOME, 0, WIRE_VERSION, (uint32_t)output.w,
-		    (uint32_t)output.h);
+		SEND(c, WIRE_WELCOME, 0, WIRE_VERSION, (uint32_t)monitor_main().w,
+		    (uint32_t)monitor_main().h);
 		send_look(c);
 		return;
 	}

@@ -1061,8 +1061,10 @@ popup_place(struct shell *sh)
 
 	if (top != NULL) {
 		/* The screen as seen from the parent */
-		if (top->window->full)
-			in = (struct rect){ 0, 0, output.w, output.h };
+		in = monitor_at(top->window->at.x + top->window->at.w / 2,
+		    top->window->at.y + top->window->at.h / 2);
+		if (!top->window->full)
+			in = work_area_on(in);
 		shell_origin(sh->parent, &x, &y);
 		x += geometry(sh->parent).x + window_area(top->window).x;
 		y += geometry(sh->parent).y + window_area(top->window).y;

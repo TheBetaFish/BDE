@@ -11,6 +11,7 @@
 #include "net.h"
 #include "pick.h"
 #include "place.h"
+#include "screens.h"
 #include "programs.h"
 #include "session.h"
 #include "shell.h"
@@ -18,8 +19,8 @@
 #include "status.h"
 #include "wall.h"
 
-enum { SIDE = 172, WIDE = SIDE + 536, LEAST = 312, THUMB_W = 158,
-	THUMB_H = 99, PAGES = 10 };
+enum { SIDE = 172, WIDE = SIDE + 536, LEAST = 418, THUMB_W = 158,
+	THUMB_H = 99, PAGES = 11 };
 
 static const struct {
 	const char *name;
@@ -28,7 +29,8 @@ static const struct {
 	{ "Background", ICON_PICTURE }, { "Look", ICON_BRUSH },
 	{ "Windows", ICON_COPY }, { "Bar", ICON_COMPUTER },
 	{ "Sound", ICON_SOUND }, { "Network", ICON_NETWORK },
-	{ "Mouse and Keys", ICON_SETTINGS }, { "Date and Time", ICON_CLOCK },
+	{ "Mouse and Keys", ICON_SETTINGS }, { "Screens", ICON_SCREENS },
+	{ "Date and Time", ICON_CLOCK },
  { "Terminal", ICON_TERMINAL },
 	{ "Accounts", ICON_HOME },
 };
@@ -573,7 +575,8 @@ setting_row(struct ui *u, const char *name, const char *is, const char *button)
 		text_fit(u->s, u->x + 150, u->y + 20, u->width - 150 - 120, is,
 		    14, TEXT_BOLD, theme.ink);
 	}
-	pressed = ui_button(u, (struct rect){ u->x + u->width - 110, u->y + 1,
+	pressed = button != NULL && ui_button(u, (struct rect){ u->x +
+	    u->width - 110, u->y + 1,
 	    110, 28 }, button, BUTTON_PLAIN);
 	u->y += 36;
 	return pressed;
@@ -612,6 +615,200 @@ page_keyboards(struct ui *u)
 		u->y += 40;
 	}
 	return changed;
+}
+
+/* ---- Screens ---- */
+
+static int screen_at;			/* the one that's chosen */
+
+static const char *
+mode_text(const struct screen_mode *m)
+{
+	static char text[40];
+
+	if (m->hz > 0)
+		snprintf(text, sizeof(text), "%d x %d, %d Hz", m->w, m->h,
+		    m->hz);
+	else
+		snprintf(text, sizeof(text), "%d x %d", m->w, m->h);
+	return text;
+}
+
+static const char *
+mode_row(int i, const char **more)
+{
+	*more = i == screens[screen_at].usual ? "usual" : "";
+	return mode_text(&screens[screen_at].modes[i]);
+}
+
+static void
+mode_chosen(int i)
+{
+	if (screen_at >= nscreens || i >= screens[screen_at].nmodes)
+		return;
+	screens[screen_at].mode = i;
+	screens_try();
+	settings_open(PAGE_SCREENS);
+}
+
+static struct screen_mode sizes[64];
+
+static const char *
+size_row(int i, const char **more)
+{
+	*more = sizes[i].w == output.w && sizes[i].h == output.h ? "now" : "";
+	return mode_text(&sizes[i]);
+}
+
+static void
+size_chosen(int i)
+{
+	char size[16];
+
+	snprintf(size, sizeof(size), "%ux%u", (unsigned)sizes[i].w % 100000,
+	    (unsigned)sizes[i].h % 100000);
+	if (!place_set(PLACE_SCREEN, size))
+		toast("That can't be changed right now");
+	settings_dirty(PAGE_SCREENS);
+}
+
+/* There's one screen, and nothing that it's driven with. */
+static void
+screens_plain(struct ui *u)
+{
+	struct screen_mode now = { output.w, output.h, 0 };
+	char say[80];
+	int n = boot_sizes(sizes, 64), i;
+
+	if (setting_row(u, "Size", mode_text(&now), n > 1 && place.manages ?
+	    "Change" : NULL)) {
+		for (i = 0; i < n && (sizes[i].w != now.w || sizes[i].h !=
+		    now.h); i++)
+			;
+		pick_open("Size of the Screen", size_row, n, i < n ? i : -1,
+		    "Search", size_chosen);
+	}
+	snprintf(say, sizeof(say), "%dx%d", output.w, output.h);
+	if (place.screen[0] != '\0' && strcmp(place.screen, say) != 0) {
+		snprintf(say, sizeof(say), "It will be %s after a restart.",
+		    place.screen);
+		note(u, say);
+	}
+	if (!output.real && n == 0)
+		note(u, "While the desktop is a window, it's as big as that.");
+	else
+		note(u, "Several screens, and sizes that change at once, need a "
+		    "driver for the graphics card. Look has a button for it.");
+}
+
+static void
+page_screens(struct ui *u)
+{
+	struct screen_info *s, swap;
+	int i, w = 0, h = 0, on, main, by = 0, active = 0, map = 130;
+	float zoom;
+	char say[80];
+
+	ui_heading(u, "Screens");
+	if (output.arrange == NULL || nscreens == 0) {
+		screens_plain(u);
+		return;
+	}
+	if (screens_trying() > 0) {
+		snprintf(say, sizeof(say), "Does it look right? If not, just "
+		    "wait %d seconds.", screens_trying());
+		note(u, say);
+		if (ui_button(u, (struct rect){ u->x, u->y, 130, 30 },
+		    "Keep It", BUTTON_MAIN))
+			screens_good(true);
+		else if (ui_button(u, (struct rect){ u->x + 140, u->y, 130,
+		    30 }, "Go Back", BUTTON_PLAIN))
+			screens_good(false);
+		u->y += 42;
+	}
+	screen_at = screen_at < nscreens ? screen_at : 0;
+	/* As they stand on the table. Those that are off are there, too. */
+	for (i = 0; i < nscreens; i++) {
+		const struct screen_mode *m = &screens[i].modes[screens[i].
+		    mode];
+
+		w += m->w;
+		h = m->h > h ? m->h : h;
+		active += screens[i].on;
+	}
+	zoom = (float)(u->width - 20 - 6 * nscreens) / (float)w;
+	zoom = zoom * (float)h > (float)(map - 16) ? (float)(map - 16) /
+	    (float)h : zoom;
+	if (u->s != NULL)
+		pane_draw(u->s, (struct rect){ u->x, u->y, u->width, map });
+	w = u->x + (u->width - (int)((float)w * zoom) - 6 * (nscreens - 1)) / 2;
+	for (i = 0; i < nscreens; i++) {
+		const struct screen_mode *m = &screens[i].modes[screens[i].
+		    mode];
+		struct rect r = { w, u->y + 8, (int)((float)m->w * zoom),
+		    (int)((float)m->h * zoom) };
+
+		w += r.w + 6;
+		if (u->s != NULL) {
+			fill(u->s, r, i == screen_at ? 0xffffffff :
+			    0xff7d8894);
+			fill(u->s, (struct rect){ r.x + 2, r.y + 2, r.w - 4,
+			    r.h - 4 }, !screens[i].on ? 0xff2a3038 : i ==
+			    screen_at ? theme.accent | 0xff000000 :
+			    0xff3a5068);
+			if (screens[i].main)
+				fill(u->s, (struct rect){ r.x + 2, r.y + r.h -
+				    8, r.w - 4, 6 }, 0xffd8dee4);
+			snprintf(say, sizeof(say), "%s", screens[i].on ?
+			    screens[i].name : "Off");
+			text_fit(u->s, r.x + 8, r.y + 20, r.w - 14, say, 13,
+			    TEXT_BOLD, 0xffffffff);
+		}
+		if (ui_touch(u, r) & UI_CLICK)
+			screen_at = i;
+	}
+	u->y += map + 10;
+	s = &screens[screen_at];
+	on = s->on;
+	main = s->main;
+	if (setting_row(u, "Size", mode_text(&s->modes[s->mode]), "Change"))
+		pick_open("Size of the Screen", mode_row, s->nmodes, s->mode,
+		    "Search", mode_chosen);
+	if (nscreens < 2) {
+		note(u, "When another screen is plugged in, it's used at once, "
+		    "and this is where to set it up.");
+		return;
+	}
+	setting_row(u, "Plugged in at", s->key, NULL);
+	if (ui_switch(u, "Use this screen", &on)) {
+		if (on == 0 && active < 2)
+			toast("This is the only one that's in use");
+		else {
+			s->on = on != 0;
+			screens_try();
+			return;
+		}
+	}
+	if (s->on && ui_switch(u, "The bar is on this one", &main) &&
+	    main != 0) {
+		for (i = 0; i < nscreens; i++)
+			screens[i].main = i == screen_at;
+		screens_try();
+		return;
+	}
+	if (ui_button(u, (struct rect){ u->x, u->y + 4, 150, 30 },
+	    "Move to the Left", BUTTON_PLAIN))
+		by = -1;
+	if (ui_button(u, (struct rect){ u->x + 160, u->y + 4, 150, 30 },
+	    "Move to the Right", BUTTON_PLAIN))
+		by = 1;
+	u->y += 42;
+	if (by != 0 && screen_at + by >= 0 && screen_at + by < nscreens) {
+		swap = screens[screen_at];
+		screens[screen_at] = screens[screen_at + by];
+		screens[screen_at += by] = swap;
+		screens_try();
+	}
 }
 
 static void
@@ -779,6 +976,9 @@ page_do(struct window *w, struct surface *s, const struct mouse *m)
 		break;
 	case PAGE_INPUT:
 		changed = page_input(u, c);
+		break;
+	case PAGE_SCREENS:
+		page_screens(u);
 		break;
 	case PAGE_TIME:
 		changed = page_time(u);

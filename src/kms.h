@@ -20,6 +20,8 @@ int kms_find(void);
 
 /* Uses the card and its screen from here on. The file is this one's then. */
 bool kms_start(int fd, int *w, int *h);
+void kms_arrange(void);		/* as the settings say now */
+bool kms_look(void);		/* for other screens, which then are used */
 void kms_buffers(void);		/* again, as the drawing side has changed */
 bool kms_ready(void);
 void kms_present(struct surface *s, const struct rect *r, int n);

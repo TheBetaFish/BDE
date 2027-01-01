@@ -94,7 +94,8 @@ settings_reset(void)
 	for (i = 0; i < OPTIONS; i++)
 		*value_of(&options[i]) = options[i].usual;
 	settings.picture[0] = settings.apps[0] = '\0';
-	settings.keyboard[0] = settings.keyboard2[0] = '\0';
+	settings.keyboard[0] = settings.keyboard2[0] =
+	    settings.screens[0] = '\0';
 }
 
 void
@@ -122,6 +123,9 @@ settings_load(void)
 			if (strcmp(row, "keyboard") == 0)
 				snprintf(settings.keyboard,
 				    sizeof(settings.keyboard), "%.15s", value);
+			if (strcmp(row, "screens") == 0)
+				snprintf(settings.screens,
+				    sizeof(settings.screens), "%.1023s", value);
 			if (strcmp(row, "keyboard2") == 0)
 				snprintf(settings.keyboard2,
 				    sizeof(settings.keyboard2), "%.15s", value);
@@ -189,6 +193,7 @@ settings_save(void)
 	if (strchr(settings.picture, '\n') == NULL)
 		fprintf(f, "picture=%s\n", settings.picture);
 	fprintf(f, "apps=%s\n", settings.apps);
+	fprintf(f, "screens=%s\n", settings.screens);
 	fprintf(f, "keyboard=%s\nkeyboard2=%s\n", settings.keyboard,
 	    settings.keyboard2);
 	ok = !ferror(f);

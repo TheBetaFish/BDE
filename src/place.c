@@ -161,6 +161,24 @@ setting(const char *path, const char *name, char *out, size_t size)
 		fclose(f);
 }
 
+#define SCREEN_FILE "/boot/loader.conf.d/screen.conf"
+
+static void
+screen_set(const char *size)
+{
+	char text[64];
+	int w, h, n = 0;
+
+	if (size[0] == '\0')
+		unlink(file_at(SCREEN_FILE));
+	if (sscanf(size, "%5dx%5d%n", &w, &h, &n) != 2 || size[n] != '\0' ||
+	    w < 640 || h < 480)
+		return;
+	snprintf(text, sizeof(text), "screen_size=\"%dx%d\"\n", w, h);
+	mkdir(file_at("/boot/loader.conf.d"), 0755);
+	write_file(SCREEN_FILE, text, strlen(text));
+}
+
 #define CLOCK_FILE "/etc/wall_cmos_clock"
 
 static void
@@ -185,6 +203,7 @@ look(struct place_state *s)
 		    "");
 	}
 	snprintf(s->keyboard, sizeof(s->keyboard), "%.15s", text);
+	setting(SCREEN_FILE, "screen_size", s->screen, sizeof(s->screen));
 	s->local = access(file_at(CLOCK_FILE), F_OK) == 0;
 }
 
@@ -195,6 +214,8 @@ place_serve(const struct place_ask *a, bool may, struct place_state *s)
 		zone_set(a->value);
 	else if (may && a->what == PLACE_KEYBOARD)
 		keyboard_set(a->value);
+	else if (may && a->what == PLACE_SCREEN)
+		screen_set(a->value);
 	else if (may && a->what == PLACE_CLOCK) {
 		if (strcmp(a->value, "local") == 0)
 			write_file(CLOCK_FILE, "", 0);
@@ -274,6 +295,7 @@ place_set(enum place_what what, const char *value)
 		clock_again();
 	return what == PLACE_ZONE ? strcmp(place.zone, value) == 0 :
 	    what == PLACE_KEYBOARD ? strcmp(place.keyboard, value) == 0 :
+	    what == PLACE_SCREEN ? strcmp(place.screen, value) == 0 :
 	    place.local == (strcmp(value, "local") == 0);
 }
 
